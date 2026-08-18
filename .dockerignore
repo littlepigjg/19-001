@@ -1,0 +1,14 @@
+.git
+.gitignore
+data/
+提示词1_项目生成.txt
+branch.sh
+commit.sh
+empty.sh
+build_benzhi_docker.sh
+benzhi.Dockerfile
+.dockerignore
+*.md
+*.exe
+*.test
+*.prof

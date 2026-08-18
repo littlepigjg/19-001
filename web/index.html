@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>冷链物流温控监控系统</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>冷链物流温控监控系统</h1>
+    <span id="server-status" class="status-dot">检测中…</span>
+  </header>
+
+  <main>
+    <section class="cards" id="stat-cards"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>运输单</h2>
+        <button id="btn-refresh-orders">刷新</button>
+        <button id="btn-new-order" class="primary">新建运输单</button>
+      </div>
+      <table id="orders-table">
+        <thead>
+          <tr>
+            <th>单号</th><th>货物</th><th>类型</th><th>状态</th><th>计划发运</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>越界告警</h2>
+        <button id="btn-refresh-alarms">刷新</button>
+      </div>
+      <table id="alarms-table">
+        <thead>
+          <tr>
+            <th>类型</th><th>级别</th><th>实际温度</th><th>状态</th><th>时间</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <dialog id="order-dialog">
+    <form id="order-form">
+      <h3>新建运输单</h3>
+      <label>单号 <input name="order_no" required /></label>
+      <label>线路ID <input name="route_id" placeholder="如 rt_0001" required /></label>
+      <label>车辆ID <input name="vehicle_id" placeholder="如 vh_0001" required /></label>
+      <label>传感器ID <input name="sensor_id" placeholder="如 sen_0001" required /></label>
+      <label>司机 <input name="driver_name" /></label>
+      <label>货物名称 <input name="goods_name" /></label>
+      <label>货物类型
+        <select name="goods_type">
+          <option value="vaccine">疫苗</option>
+          <option value="fresh_food">生鲜</option>
+          <option value="medicine">药品</option>
+          <option value="dairy">乳制品</option>
+          <option value="frozen">冷冻品</option>
+        </select>
+      </label>
+      <div class="actions">
+        <button type="button" id="btn-cancel-order">取消</button>
+        <button type="submit" class="primary">创建</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
