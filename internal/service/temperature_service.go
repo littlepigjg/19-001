@@ -80,7 +80,7 @@ func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTem
 		return nil, nil, err
 	}
 
-	// 刷新传感器最后上报时间。
+	// 刷新传感器最后上报时间；为不阻塞温度入库，刷新结果被有意忽略。
 	_ = s.store.UpdateSensorLastSeen(in.SensorID, now)
 
 	alarm, triggered := s.evaluator.Evaluate(order, rec)

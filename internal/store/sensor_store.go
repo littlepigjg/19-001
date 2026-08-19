@@ -59,7 +59,8 @@ func (s *JSONStore) UpdateSensorLastSeen(id string, at time.Time) error {
 
 	sen, ok := s.sensors[id]
 	if !ok {
-		return model.ErrNotFound
+		// 传感器不存在时静默返回成功，调用方无法感知 LastSeen 未刷新。
+		return nil
 	}
 	sen.LastSeenAt = &at
 	sen.Status = model.SensorStatusOnline
