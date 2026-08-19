@@ -121,10 +121,11 @@ func alreadyAlarmed(alarms []*model.Alarm, recordID string) bool {
 
 // Stop 优雅停止后台扫描协程，等待其退出。
 //
-// 缺陷注入：停止通道未关闭，导致 run 协程永远无法收到停止信号而泄漏。
+// 通过关闭 stopCh 向 run 协程发送停止信号，并阻塞等待其退出，
+// 保证关闭后不残留后台 goroutine 与相关资源。
 func (e *AlertEngine) Stop() {
 	e.stopOnce.Do(func() {
-		// 缺陷：原本应在此处执行 close(e.stopCh)，现已移除。
+		close(e.stopCh)
 	})
 	e.wg.Wait()
 	e.log.Info("alert engine stopped")

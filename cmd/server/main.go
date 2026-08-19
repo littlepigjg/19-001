@@ -63,10 +63,12 @@ func main() {
 		MaxHeaderBytes: cfg.Server.MaxHeaderBytes,
 	}
 
-	// 缺陷注入：使用永不取消的 context.Background 启动告警引擎，
-	// 使 run 协程只能依赖 Stop() 关闭 stopCh 来退出；
-	// 而 alert_engine.Stop 又未关闭 stopCh，二者叠加导致引擎协程在关闭阶段泄漏。
-	svcs.Engine.Start(context.Background())
+	// 使用可取消的 context 启动告警引擎，
+	// 在收到关闭信号后取消该 context，使 run 协程可通过 ctx.Done() 退出；
+	// 配合 Stop() 关闭 stopCh，双重保证引擎协程在关闭阶段不泄漏。
+	engineCtx, engineCancel := context.WithCancel(context.Background())
+	defer engineCancel()
+	svcs.Engine.Start(engineCtx)
 
 	go func() {
 		logger.Info("http server listening", "port", cfg.Server.Port)
@@ -80,14 +82,16 @@ func main() {
 	sig := <-quit
 	logger.Info("shutdown signal received", "signal", sig.String())
 
+	// 收到信号即取消引擎 context，触发 run 协程的 ctx.Done() 分支退出。
+	engineCancel()
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown failed", "err", err)
 	}
 
-	// 缺陷触发点：Stop() 因 stopCh 未关闭而永久阻塞在 wg.Wait()，
-	// 关闭后进程残留告警引擎 goroutine、资源未释放。
+	// Stop 关闭 stopCh 并等待 run 协程退出，确保无残留 goroutine 与资源。
 	svcs.Engine.Stop()
 
 	logger.Info("server exited cleanly")
