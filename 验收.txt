@@ -1,0 +1,51 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：【ctx-001-cancel】
+bug_category：【context】
+
+2. 缺陷植入信息
+缺陷为“取消信号未向服务层下游传播”：HTTP 中间件在包装请求时误用 context.Background() 替换了请求原始 context，切断了客户端断开时向下的取消信号；同时服务层 RecordTemperature 在处理温度上报时，误用“ctx == nil”作为取消判断（永远无法命中），且全程不检查 ctx.Err()，导致即使上下文已取消也继续向下游读取订单、写入温度记录与告警。两个文件的错误协同，最终表现为“客户端取消后服务端仍继续处理”。
+缺陷代码所在文件：【internal/handler/middleware.go；internal/service/temperature_service.go】
+缺陷代码所在函数：【(*Router).middleware；(*TemperatureService).RecordTemperature】
+
+3. gold_root_cause（标准根因）
+文件：【internal/handler/middleware.go；internal/service/temperature_service.go】，符号：【(*Router).middleware；(*TemperatureService).RecordTemperature】，失效机制：【文件 internal/handler/middleware.go 的 middleware 方法使用 context.Background() 而非 req.Context() 生成请求上下文，丢弃了客户端取消/断开时携带的取消信号；文件 internal/service/temperature_service.go 的 RecordTemperature 方法又误判 ctx == nil（永远不成立）且从不检查 ctx.Err()，于是在 ctx 已取消时仍继续执行 s.store.GetOrder、s.store.CreateTemperatureRecord、s.evaluator.Evaluate 与 s.store.CreateAlarm 等下游操作。二者共同导致：客户端断开后，取消信号既在 middleware 被切断、又在 service 层被忽略，最终服务端在请求已取消后仍然落库温度记录与告警。】
+
+4. Bugfix 题面（user_query）
+用户在冷链温控系统上报温度数据时，客户端请求中途断开连接（如移动端网络切换或用户主动取消），服务端却仍然继续处理该请求并写入了温度记录。具体操作：客户端向 POST /api/v1/temperature-records 发送温度上报请求，在服务端处理完成前取消请求；此时服务端并未中止，反而仍将温度记录（越界时甚至告警）落库。期望：客户端取消后，服务端应立即中止该请求的处理，不再写入任何数据。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在冷链温控系统上报温度数据时，客户端请求中途断开连接，但服务端仍继续处理并写入了温度记录。先别改代码，帮我定位这个问题的原因：为什么客户端取消请求后服务端仍继续写入数据？取消信号是在哪个文件、哪个函数里丢失的？请定位到具体的文件与函数，并说明取消信号是如何一步步被切断/忽略的。
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/handler -count=1 -run '^TestBugCtx001_CancelPropagation$'
+验证用例已实现为 .go 测试文件：internal/handler/temperature_cancel_test.go（位于缺陷所在包 internal/handler 内，可直接 go test 运行）。测试通过构造一个已取消上下文的 HTTP 请求打到 POST /api/v1/temperature-records，随后检查存储中是否写入了温度记录，并在输出中显式打印 RED（红灯，缺陷未修复）/ GREEN（绿灯，缺陷已修复）判定结果。
+本机实际运行结果：
+命令：go test ./internal/handler -count=1 -run '^TestBugCtx001_CancelPropagation$' -v
+结果：RED（红灯，缺陷未修复）
+退出码：1
+关键输出：
+    temperature_cancel_test.go:64: RED（红灯，缺陷未修复）: 客户端取消请求后，服务端仍写入了 1 条温度记录，取消信号未向下游传播
+--- FAIL: TestBugCtx001_CancelPropagation (0.00s)
+
+验收测试要求
+1. 验证用例已实现为 .go 测试文件 internal/handler/temperature_cancel_test.go，放在缺陷所在包内，可直接 go test 运行，未使用 bash 脚本或 docker run。
+2. verify_cmds 为 go test 命令格式：go test ./internal/handler -count=1 -run '^TestBugCtx001_CancelPropagation$'。
+3. 测试用例能触发缺陷：缺陷未修复时 go test 失败（RED）；缺陷已修复时 go test 通过（GREEN）。
+4. 判定：go test 失败（缺陷未修复）为 RED（红灯）；go test 通过（缺陷已修复）为 GREEN（绿灯）。
+5. 测试文件在输出中显式打印判定结果：缺陷存在时打印「RED（红灯，缺陷未修复）」，缺陷修复时打印「GREEN（绿灯，缺陷已修复）」。
+6. 测试文件独立可运行，不依赖外部环境变量。
+7. 测试文件已保存为项目内 .go 文件，并已在本机运行，真实运行结果（RED + 退出码 1）已记录在本文档第 6 节。
+
+7. success_criteria
+未修复（有缺陷）：
+a) 客户端在服务端处理温度上报过程中取消请求（POST /api/v1/temperature-records，请求上下文被取消），服务端仍会写入温度记录，测试输出「RED（红灯，缺陷未修复）: 客户端取消请求后，服务端仍写入了 1 条温度记录，取消信号未向下游传播」；
+b) go test ./internal/handler -count=1 -run '^TestBugCtx001_CancelPropagation$' 单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+
+修复后（无缺陷）：
+1) 回归行为：正常的温度上报、订单查询、告警生成等原有功能不受影响，未取消的请求仍能成功写入温度记录并返回预期结果；
+2) 缺陷修复验证：go test ./internal/handler -count=1 -run '^TestBugCtx001_CancelPropagation$' 单次运行判定为 GREEN（绿灯，缺陷已修复），客户端取消请求后不再写入任何温度记录，服务端立即中止处理；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。

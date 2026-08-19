@@ -40,10 +40,9 @@ type RecordTemperatureInput struct {
 
 // RecordTemperature 记录一条温度采集数据，并在越界时生成告警。
 func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTemperatureInput) (*model.TemperatureRecord, *model.Alarm, error) {
-	// 缺陷：本应在 ctx 已取消时中止处理，但这里误判 ctx == nil，永远无法命中，
-	// 导致客户端取消后服务端仍继续向下游写入数据。
-	if ctx == nil {
-		return nil, nil, context.Canceled
+	// 在开始处理前检查上下文是否已取消，避免客户端断开后仍继续写入数据。
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	if in.OrderID == "" || in.SensorID == "" {
 		return nil, nil, model.ErrNotFound
