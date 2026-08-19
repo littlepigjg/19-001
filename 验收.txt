@@ -1,0 +1,71 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：【cold-error-001】
+bug_category：【error】
+
+2. 缺陷植入信息
+错误包装丢失 %w 导致 errors.Is 失效：服务层在查询运输单/温度记录失败时，用 fmt.Errorf 的 %v（而非 %w）包装底层 model.ErrNotFound，切断了错误链；同时 handler 层 mapError 的 NotFound 分支又缺少 errors.Is(err, model.ErrNotFound) 判断。两层协同导致“资源不存在”无法被识别，最终落入 default 分支被映射为 400（BadRequest），而非期望的 404（NotFound）。
+
+缺陷代码所在文件：
+- internal/service/temperature_service.go
+- internal/handler/helpers.go
+
+缺陷代码所在函数：
+- TemperatureService.RecordTemperature、TemperatureService.GetRecord、wrapLookupError（service）
+- mapError（handler）
+
+具体错误写法：
+- temperature_service.go 新增 helper：
+    func wrapLookupError(resource, id string, err error) error {
+        return fmt.Errorf("%s %s lookup failed: %v", resource, id, err)  // 缺陷：%v 丢失 %w
+    }
+  并在 RecordTemperature（GetOrder 失败分支）与 GetRecord（GetTemperatureRecord 失败分支）中使用该 helper 返回包装错误。
+- helpers.go mapError 的 switch 首分支移除了 errors.Is(err, model.ErrNotFound)，仅保留 ErrRouteNotFound / ErrVehicleNotFound / ErrSensorNotFound / ErrStationNotFound 的 NotFound 映射。
+
+3. gold_root_cause（标准根因）
+文件：【internal/service/temperature_service.go】；【internal/handler/helpers.go】，符号：【TemperatureService.RecordTemperature（及 wrapLookupError、TemperatureService.GetRecord）】；【mapError】，失效机制：【服务层 RecordTemperature 在 GetOrder 返回 model.ErrNotFound 时，通过 wrapLookupError 用 %v 而非 %w 包装错误，切断了错误链，使 errors.Is 无法穿透到底层 model.ErrNotFound；与此同时 handler 层 mapError 的 NotFound 分支又缺少 errors.Is(err, model.ErrNotFound) 判断。二者协同：即使服务层保留哨兵错误，handler 也不再识别；即使 handler 保留判断，服务层也已丢失错误身份。最终“运输单不存在”落入 default 分支返回 400（BadRequest）而非 404（NotFound）】
+
+4. Bugfix 题面（user_query）
+用户调用 POST /api/v1/temperature-records 上报温度时，传入一个不存在的 order_id（例如 ord_nonexistent），接口返回 HTTP 400（BadRequest），业务码为 40000。但按照接口语义，运输单不存在应返回 HTTP 404（NotFound）。期望：不存在运输单上报温度时返回 404，而不是 400。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户调用 POST /api/v1/temperature-records 上报温度时，传入一个不存在的 order_id（例如 ord_nonexistent），接口返回 HTTP 400（BadRequest），而期望的是 404（NotFound）。先别改代码，帮我定位一下这个问题的原因：为什么“运输单不存在”会被误判为 400 而不是 404？问题出在哪个文件、哪个函数里？错误是在哪里被错误包装、又是在哪里没有被正确映射的？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/handler -count=1 -run '^TestBugColdError001_OrderNotFound$'
+
+对应验证用例已实现为 .go 测试文件：
+- internal/handler/temperature_record_bug_test.go
+
+测试内显式打印 RED/GREEN 判定结果（缺陷存在时打印「RED（红灯，缺陷未修复）」，修复时打印「GREEN（绿灯，缺陷已修复）」）。
+
+本机单次验证真实运行结果：
+（1）缺陷未修复（当前植入状态）：
+命令：go test ./internal/handler -count=1 -run '^TestBugColdError001_OrderNotFound$' -v
+结果：RED（红灯，缺陷未修复），HTTP 实际返回 400（期望 404），退出码 1。
+关键输出：
+    temperature_record_bug_test.go:40: RED（红灯，缺陷未修复）: 不存在运输单上报温度，期望 404，实际返回 400
+    FAIL    coldchain/internal/handler
+    EXIT_CODE=1
+
+（2）缺陷已修复（临时修复验证后已还原为缺陷状态）：
+命令：go test ./internal/handler -count=1 -run '^TestBugColdError001_OrderNotFound$' -v
+结果：GREEN（绿灯，缺陷已修复），HTTP 实际返回 404，退出码 0。
+关键输出：
+    temperature_record_bug_test.go:37: GREEN（绿灯，缺陷已修复）: 不存在运输单上报温度返回 404
+    ok      coldchain/internal/handler
+    EXIT_CODE=0
+
+7. success_criteria
+未修复（有缺陷）：
+a) 调用 POST /api/v1/temperature-records 并传入不存在的 order_id（如 ord_nonexistent）时，接口返回 HTTP 400（BadRequest），而非期望的 404（NotFound）。
+b) 本缺陷为 error 类（错误包装丢失 %w），不涉及并发共享状态，go test -race 不会报告数据竞争；错误映射行为异常体现为 400 而非 404。
+c) go test 验证命令单次运行判定为 RED（红灯，缺陷仍存在），退出码 1。
+
+修复后（无缺陷）：
+1) 回归行为：正常的创建/查询运输单、上报温度（运输单存在且 in_transit）等原有功能不受影响，仍成功返回预期结果。
+2) 缺陷修复验证：go test 验证命令单次运行判定为 GREEN（绿灯，缺陷已修复），退出码 0；不存在运输单上报温度返回 404，不再返回 400。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争检测。

@@ -44,7 +44,7 @@ type RecordTemperatureInput struct {
 // errors.Is(err, model.ErrNotFound) 判定失败，最终把“资源不存在”
 // 错误映射为 400（BadRequest）而非 404（NotFound）。
 func wrapLookupError(resource, id string, err error) error {
-	return fmt.Errorf("%s %s lookup failed: %v", resource, id, err)
+	return fmt.Errorf("%s %s lookup failed: %w", resource, id, err)
 }
 
 // RecordTemperature 记录一条温度采集数据，并在越界时生成告警。
