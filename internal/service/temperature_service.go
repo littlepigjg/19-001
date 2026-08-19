@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"coldchain/internal/model"
@@ -38,6 +39,14 @@ type RecordTemperatureInput struct {
 	RecordedAt  time.Time `json:"recorded_at"`
 }
 
+// wrapLookupError 包装资源查询失败的错误。
+// 缺陷：这里使用 %v 而非 %w，切断了错误链，导致上层
+// errors.Is(err, model.ErrNotFound) 判定失败，最终把“资源不存在”
+// 错误映射为 400（BadRequest）而非 404（NotFound）。
+func wrapLookupError(resource, id string, err error) error {
+	return fmt.Errorf("%s %s lookup failed: %v", resource, id, err)
+}
+
 // RecordTemperature 记录一条温度采集数据，并在越界时生成告警。
 func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTemperatureInput) (*model.TemperatureRecord, *model.Alarm, error) {
 	if in.OrderID == "" || in.SensorID == "" {
@@ -49,7 +58,7 @@ func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTem
 
 	order, err := s.store.GetOrder(in.OrderID)
 	if err != nil {
-		return nil, nil, model.ErrNotFound
+		return nil, nil, wrapLookupError("transport order", in.OrderID, err)
 	}
 	if !order.IsInTransit() {
 		return nil, nil, model.ErrOrderNotInTransit
@@ -118,7 +127,7 @@ func (s *TemperatureService) ListRecords(ctx context.Context, orderID string, pa
 func (s *TemperatureService) GetRecord(ctx context.Context, id string) (*model.TemperatureRecord, error) {
 	rec, err := s.store.GetTemperatureRecord(id)
 	if err != nil {
-		return nil, model.ErrNotFound
+		return nil, wrapLookupError("temperature record", id, err)
 	}
 	return rec, nil
 }

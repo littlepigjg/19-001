@@ -32,8 +32,7 @@ func writeError(w http.ResponseWriter, err error) {
 // mapError 将领域错误映射为带 HTTP 状态码的业务错误。
 func mapError(err error) *response.AppError {
 	switch {
-	case errors.Is(err, model.ErrNotFound),
-		errors.Is(err, model.ErrRouteNotFound),
+	case errors.Is(err, model.ErrRouteNotFound),
 		errors.Is(err, model.ErrVehicleNotFound),
 		errors.Is(err, model.ErrSensorNotFound),
 		errors.Is(err, model.ErrStationNotFound):
