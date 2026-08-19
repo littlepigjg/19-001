@@ -2,7 +2,7 @@
 data/
 
 # Go 构建产物
-server
+/server
 bin/
 *.exe
 *.test
