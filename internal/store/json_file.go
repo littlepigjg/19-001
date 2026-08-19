@@ -41,3 +41,15 @@ func saveEntities[V any](path string, m map[string]*V) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// openAppendFile 以追加模式打开指定文件并返回句柄。
+// 返回的句柄由调用方负责关闭，否则会造成文件描述符泄漏。
+func openAppendFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+}
+
+// OpenTemperatureLog 打开指定运输单的温度审计日志文件，返回已打开的句柄。
+// 调用方必须在使用完毕后调用 Close，否则句柄会一直占用到进程退出。
+func (s *JSONStore) OpenTemperatureLog(orderID string) (*os.File, error) {
+	return openAppendFile(s.path(orderID + "_temperature.log"))
+}

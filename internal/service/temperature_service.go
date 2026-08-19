@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"coldchain/internal/model"
@@ -151,12 +152,36 @@ type BulkRecordError struct {
 func (s *TemperatureService) BulkRecordTemperatures(ctx context.Context, records []RecordTemperatureInput) (*BulkRecordResult, error) {
 	result := &BulkRecordResult{Total: len(records)}
 	for i, rec := range records {
-		_, alarm, err := s.RecordTemperature(ctx, rec)
+		record, alarm, err := s.RecordTemperature(ctx, rec)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, BulkRecordError{Index: i, Error: err.Error()})
 			continue
 		}
+
+		// 为每条记录追加审计日志。这里在循环体内使用 defer 关闭文件句柄，
+		// 导致句柄一直累积到 BulkRecordTemperatures 返回时才被释放。
+		logFile, err := s.store.OpenTemperatureLog(rec.OrderID)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, BulkRecordError{Index: i, Error: err.Error()})
+			continue
+		}
+		defer logFile.Close()
+
+		data, err := json.Marshal(record)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, BulkRecordError{Index: i, Error: err.Error()})
+			continue
+		}
+		data = append(data, '\n')
+		if _, err := logFile.Write(data); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, BulkRecordError{Index: i, Error: err.Error()})
+			continue
+		}
+
 		result.Succeeded++
 		if alarm != nil {
 			result.Alarms++
