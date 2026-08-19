@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"coldchain/internal/model"
@@ -157,6 +158,12 @@ func (s *OrderService) ListOrders(ctx context.Context, page, size int, filter Or
 	if err != nil {
 		return nil, 0, err
 	}
+
+	// 缺陷：排序被从 store 层（原在锁内）搬到 service 层（锁外），
+	// 对共享运输单指针就地排序，读取 CreatedAt 字段时不受任何锁保护。
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].CreatedAt.After(all[j].CreatedAt)
+	})
 
 	if filter.Status != "" {
 		filtered := make([]*model.TransportOrder, 0, len(all))
