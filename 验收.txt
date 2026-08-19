@@ -1,0 +1,51 @@
+缺陷详情
+
+缺陷 1：【cold-nil-001】【阈值规则 map 未初始化导致向 nil map 写入】
+
+1. 缺陷基础信息
+bug_id：cold-nil-001
+bug_category：nil
+
+2. 缺陷植入信息
+文件 internal/store/store.go 的 init 方法在初始化各实体 map 时，唯独没有初始化 s.thresholds（阈值规则 map），并在注释中声称该 map 采用懒加载、由 threshold_store 的写入路径负责初始化；但文件 internal/store/threshold_store.go 的 CreateThresholdRule 方法在写入前既没有做 nil 判断，也没有调用任何初始化逻辑，直接执行 s.thresholds[rule.ID] = rule。两者协同导致首次创建阈值规则时向 nil map 写入，触发 panic。
+
+缺陷代码所在文件：internal/store/store.go；internal/store/threshold_store.go
+缺陷代码所在函数：JSONStore.init（store.go）；JSONStore.CreateThresholdRule（threshold_store.go）
+
+3. gold_root_cause（标准根因）
+文件：internal/store/store.go；internal/store/threshold_store.go，符号：JSONStore.init（thresholds 字段未初始化）；JSONStore.CreateThresholdRule，失效机制：store.go 的 JSONStore.init 在加载各实体集合时跳过对 s.thresholds 的初始化，使其保持 nil，并声称由 threshold_store 的写入路径负责懒加载；threshold_store.go 的 JSONStore.CreateThresholdRule 既未判断 s.thresholds 是否为 nil，也未执行任何懒加载初始化，直接写入 s.thresholds[rule.ID]，从而在首次调用 POST /api/v1/thresholds 创建规则时触发 "assignment to entry in nil map" panic。
+
+4. Bugfix 题面（user_query）
+用户在使用冷链温控系统时，调用 POST /api/v1/thresholds 创建温度阈值规则，服务返回 HTTP 500，服务日志出现 panic: assignment to entry in nil map。期望创建阈值规则能够正常成功并返回 201。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链温控系统时，调用 POST /api/v1/thresholds 创建温度阈值规则，服务返回 HTTP 500，服务日志出现 panic: assignment to entry in nil map。先别改代码，帮我定位一下这个问题的原因：为什么会向 nil map 写入？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/store -count=1 -run '^TestBug01_CreateThresholdRuleNilMap$'
+
+7. success_criteria
+未修复（有缺陷）：
+a) 运行 go test ./internal/store -count=1 -run '^TestBug01_CreateThresholdRuleNilMap$'，测试在 CreateThresholdRule 写入 nil map 时触发 panic "assignment to entry in nil map"，测试失败；
+b) 本缺陷为 nil map 写入 panic，非数据竞争类缺陷；go test ./... 通过但上述缺陷复现测试失败；
+c) 验证命令单次运行判定为 RED（红灯，缺陷仍存在），go test 退出码 1。
+
+修复后（无缺陷）：
+1) 回归行为：原有正常功能不受影响，其余 go test 用例均通过；
+2) 缺陷修复验证：go test ./internal/store -count=1 -run '^TestBug01_CreateThresholdRuleNilMap$' 单次运行通过，退出码 0，判定为 GREEN（绿灯，缺陷已修复），创建阈值规则不再 panic；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测（本缺陷虽非并发竞态，但 -race 检测应通过）。
+
+
+实际运行结果（本机执行 go test）
+
+结果：RED（红灯，缺陷存在）
+退出码：1
+
+关键输出：
+- 命令：go test ./internal/store -count=1 -run '^TestBug01_CreateThresholdRuleNilMap$'
+- 输出摘要：
+  --- FAIL: TestBug01_CreateThresholdRuleNilMap (0.00s)
+  panic: assignment to entry in nil map
+  调用栈关键帧：coldchain/internal/store.(*JSONStore).CreateThresholdRule(threshold_store.go:15)
