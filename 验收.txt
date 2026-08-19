@@ -1,0 +1,71 @@
+缺陷详情
+
+缺陷 1：cold-slice-003 容量估算错误导致写入越界
+
+1. 缺陷基础信息
+bug_id：cold-slice-003
+bug_category：slice
+
+2. 缺陷植入信息
+文件 A pkg/util/sliceutil.go 的 Reverse 函数：将结果切片分配写成 make([]T, 0, len(items))，仅设置容量而未分配长度，随后在循环中按 result[len(items)-1-i] = item 通过索引写回逆序元素，属于典型的“容量估算错误导致写入越界”，对非空切片会触发 panic: index out of range。
+文件 B internal/service/analysis_service.go 的 AnalyzeTemperature 函数：在返回前新增 analysis.Events = util.Reverse(analysis.Events) 调用文件 A 的 Reverse 反转越界事件；随后又新增 analysis.Events = analysis.Events[:len(records)]，按温度记录条数 len(records) 截取反转结果切片，而实际越界事件数通常更少，构成第二处容量估算错误。
+跨文件协同：文件 B 调用文件 A 的 Reverse 完成事件反转，Reverse 因容量估算错误首先对非空 Events 触发越界写入 panic；即使修复 Reverse，文件 B 又会用错误的 len(records) 截取反转结果，再次触发 slice bounds out of range。两处容量估算错误跨文件叠加，最终导致分析温度时崩溃。
+缺陷代码所在文件：pkg/util/sliceutil.go；internal/service/analysis_service.go
+缺陷代码所在函数：Reverse；AnalyzeTemperature
+
+3. gold_root_cause（标准根因）
+文件：pkg/util/sliceutil.go；internal/service/analysis_service.go，符号：Reverse；AnalyzeTemperature，失效机制：文件 A 的 Reverse 用 make([]T, 0, len(items)) 只分配容量不分配长度，却按 result[len(items)-1-i] 索引写回，对非空切片写入越界并触发 panic: index out of range；文件 B 的 AnalyzeTemperature 在分析温度时调用 Reverse 反转 Events 列表，将文件 A 的越界写入缺陷暴露到温度分析接口；同时文件 B 反转后又按温度记录条数 len(records) 截取结果切片（实际事件数更少），修复 Reverse 后仍会 slice bounds out of range。两处容量估算错误跨文件协同，导致 AnalyzeTemperature 在分析含越界温度记录的运输单时 panic，接口无法返回结果。
+
+4. Bugfix 题面（user_query）
+用户在使用冷链物流温控监控系统时，调用 GET /api/v1/analysis/temperature?order_id=xxx 分析运输单温度，服务返回并打印 panic: runtime error: index out of range，进程崩溃，无法返回温度越界分析结果。期望该接口对存在越界温度记录的运输单正常返回分析结果（记录数、越界事件数、事件峰值温度等），不发生 panic。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链物流温控监控系统时，调用 GET /api/v1/analysis/temperature?order_id=xxx 分析运输单温度，服务返回并打印 panic: runtime error: index out of range，进程崩溃。先别改代码，帮我定位一下这个问题的原因：为什么分析温度会 panic？问题出在哪个文件、哪个函数里？文件之间是如何协同导致越界的？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$'
+
+验收测试
+
+验证用例已实现为 .go 测试文件：internal/service/analysis_service_test.go（位于缺陷所在包 internal/service，可直接 go test 运行，未使用 bash 脚本或 docker run）。
+
+判定规则：
+- 缺陷未修复时：AnalyzeTemperature 因 Reverse 的容量估算错误写入越界而 panic，go test 失败，输出 RED（红灯，缺陷未修复），退出码非 0。
+- 缺陷已修复时：AnalyzeTemperature 正常返回，go test 通过，输出 GREEN（绿灯，缺陷已修复），退出码 0。
+
+本机实际运行结果（缺陷已注入，当前状态为 RED）：
+命令：go test ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$' -v
+判定：RED（红灯，缺陷未修复）
+退出码：1
+关键输出：
+=== RUN   TestBugSlice003_AnalyzeTemperatureOutOfBounds
+RED（红灯，缺陷未修复）: AnalyzeTemperature 触发异常: panic: runtime error: index out of range [1] with length 0
+    analysis_service_test.go:64: RED（红灯，缺陷未修复）: AnalyzeTemperature 触发异常: panic: runtime error: index out of range [1] with length 0
+--- FAIL: TestBugSlice003_AnalyzeTemperatureOutOfBounds (0.00s)
+FAIL
+FAIL	coldchain/internal/service	0.011s
+FAIL
+
+对照验证（临时应用修复后运行，随后已回退为缺陷状态）：
+命令：go test ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$' -v
+判定：GREEN（绿灯，缺陷已修复）
+退出码：0
+关键输出：
+=== RUN   TestBugSlice003_AnalyzeTemperatureOutOfBounds
+GREEN（绿灯，缺陷已修复）: AnalyzeTemperature 正常返回，5 条记录、2 个越界事件
+--- PASS: TestBugSlice003_AnalyzeTemperatureOutOfBounds (0.00s)
+PASS
+ok	coldchain/internal/service	0.012s
+
+success_criteria
+未修复（有缺陷）：
+a) 调用 GET /api/v1/analysis/temperature?order_id=xxx（或直接调用 AnalysisService.AnalyzeTemperature）分析存在越界温度记录的运输单时，Reverse 以 make([]T, 0, len(items)) 仅分配容量后按索引写回，触发 panic: runtime error: index out of range [1] with length 0，接口无法返回结果。
+b) go test -race ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$' 同样因该运行时 panic 失败（本缺陷为切片越界类缺陷，不产生数据竞争报告，但会捕获该 panic）。
+c) go test ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$' 单次运行判定为 RED（红灯，缺陷仍存在），退出码 1。
+
+修复后（无缺陷）：
+1) 回归行为：正常的温度分析仍返回正确的记录数、越界事件数与事件峰值温度，原有分析逻辑不受影响。
+2) 缺陷修复验证：go test ./internal/service -count=1 -run '^TestBugSlice003_AnalyzeTemperatureOutOfBounds$' 单次运行判定为 GREEN（绿灯，缺陷已修复），分析不再 panic。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争检测。

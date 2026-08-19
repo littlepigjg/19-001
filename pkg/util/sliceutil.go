@@ -48,9 +48,7 @@ func Contains[T comparable](items []T, target T) bool {
 
 // Reverse 返回逆序排列的新切片，不影响原切片。
 func Reverse[T any](items []T) []T {
-	// 容量估算错误：长度误写成 0，仅设置了容量，
-	// 后续按索引写回逆序元素时会写入越界，触发 panic: index out of range。
-	result := make([]T, 0, len(items))
+	result := make([]T, len(items))
 	for i, item := range items {
 		result[len(items)-1-i] = item
 	}
