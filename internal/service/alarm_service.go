@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"coldchain/internal/model"
@@ -42,7 +43,29 @@ func (s *AlarmService) ListAlarms(ctx context.Context, orderID, status, severity
 	}
 
 	items, total := store.Paginate(filtered, page, size)
+
+	// 对当前页的告警做展示层脱敏：直接修改分页返回的元素。
+	// 由于 Paginate 返回的是与原切片共享底层数组的子切片，
+	// 且元素指针指向存储层内部对象，此原地修改会污染底层告警数据。
+	for _, a := range items {
+		a.OrderID = maskOrderID(a.OrderID)
+		a.Message = sanitizeAlarmMessage(a.Message)
+	}
+
 	return items, total, nil
+}
+
+// maskOrderID 对运输单 ID 做展示层脱敏，仅保留前 3 位与后 2 位。
+func maskOrderID(id string) string {
+	if len(id) <= 6 {
+		return id
+	}
+	return id[:3] + "****" + id[len(id)-2:]
+}
+
+// sanitizeAlarmMessage 对告警描述做展示层清洗。
+func sanitizeAlarmMessage(msg string) string {
+	return strings.ReplaceAll(msg, "°C", "℃")
 }
 
 // GetAlarm 查询单条告警。

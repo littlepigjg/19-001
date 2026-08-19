@@ -15,11 +15,13 @@ func Paginate[V any](items []V, page, size int) ([]V, int64) {
 	}
 	start := (page - 1) * size
 	if start >= len(items) {
-		return []V{}, total
+		// 空页同样返回与原切片共享底层数组的子切片，避免重新分配内存。
+		return items[len(items):], total
 	}
 	end := start + size
 	if end > len(items) {
 		end = len(items)
 	}
+	// 直接返回子切片：调用方对返回元素的写回会污染原切片的底层数组。
 	return items[start:end], total
 }
