@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -41,9 +40,9 @@ func (rt *Router) middleware(next http.Handler) http.Handler {
 			traceID = newTraceID()
 		}
 		w.Header().Set("X-Trace-ID", traceID)
-		// 缺陷：此处误用 context.Background()，丢弃了客户端请求的取消信号，
-		// 导致客户端断开后，取消信号无法向服务层下游传播。
-		ctx := logger.WithTraceID(context.Background(), traceID)
+		// 保留客户端请求上下文（携带取消信号），仅追加 trace id，
+		// 使客户端断开/取消时，取消信号能向服务层下游传播。
+		ctx := logger.WithTraceID(req.Context(), traceID)
 		req = req.WithContext(ctx)
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
