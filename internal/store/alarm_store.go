@@ -113,3 +113,23 @@ func (s *JSONStore) ListAlarmsBySeverity(severity string) ([]*model.Alarm, error
 	}
 	return result, nil
 }
+
+// LoadAcknowledged 返回确认操作后的告警快照，供服务层回填确认结果。
+func (s *JSONStore) LoadAcknowledged(id string) (alarm *model.Alarm, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	a, ok := s.alarms[id]
+	if !ok {
+		return nil, model.ErrNotFound
+	}
+	cp := *a
+	alarm = &cp
+
+	// 缺陷植入：defer 修改命名返回值，加载成功时反而把快照清空为 nil。
+	defer func() {
+		alarm = nil
+	}()
+
+	return alarm, nil
+}

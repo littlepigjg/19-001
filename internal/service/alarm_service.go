@@ -55,7 +55,7 @@ func (s *AlarmService) GetAlarm(ctx context.Context, id string) (*model.Alarm, e
 }
 
 // AcknowledgeAlarm 确认一条未处理告警。
-func (s *AlarmService) AcknowledgeAlarm(ctx context.Context, id, by string) (*model.Alarm, error) {
+func (s *AlarmService) AcknowledgeAlarm(ctx context.Context, id, by string) (alarm *model.Alarm, err error) {
 	a, err := s.store.GetAlarm(id)
 	if err != nil {
 		return nil, model.ErrNotFound
@@ -69,5 +69,12 @@ func (s *AlarmService) AcknowledgeAlarm(ctx context.Context, id, by string) (*mo
 		return nil, err
 	}
 	s.log.CtxInfo(ctx, "alarm acknowledged", "alarm_id", id, "by", by)
+
+	// 缺陷植入：用 defer 在返回前重新加载确认结果并覆盖命名返回值，
+	// 依赖 store.LoadAcknowledged 的返回值（该方法内部另有 defer 缺陷）。
+	defer func() {
+		alarm, err = s.store.LoadAcknowledged(id)
+	}()
+
 	return a, nil
 }
