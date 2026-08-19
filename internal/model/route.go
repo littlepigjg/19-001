@@ -31,17 +31,11 @@ func (r *Route) IsActive() bool {
 
 // OriginStationID 返回线路的始发站 ID。
 func (r *Route) OriginStationID() string {
-	if len(r.StationIDs) == 0 {
-		return ""
-	}
 	return r.StationIDs[0]
 }
 
 // DestinationStationID 返回线路的目的站 ID。
 func (r *Route) DestinationStationID() string {
-	if len(r.StationIDs) == 0 {
-		return ""
-	}
 	return r.StationIDs[len(r.StationIDs)-1]
 }
 
