@@ -44,15 +44,21 @@ func (s *AlarmService) ListAlarms(ctx context.Context, orderID, status, severity
 
 	items, total := store.Paginate(filtered, page, size)
 
-	// 对当前页的告警做展示层脱敏：直接修改分页返回的元素。
-	// 由于 Paginate 返回的是与原切片共享底层数组的子切片，
-	// 且元素指针指向存储层内部对象，此原地修改会污染底层告警数据。
-	for _, a := range items {
+	// 对当前页的告警做展示层脱敏。
+	// Paginate 返回的子切片与原切片共享底层数组，且元素是指向存储层
+	// 内部对象的指针，直接修改会污染底层告警数据。因此必须先对每条
+	// 告警做一次拷贝，再在拷贝上脱敏，确保原始存储数据不被污染。
+	masked := make([]*model.Alarm, len(items))
+	for i, a := range items {
+		cp := *a
+		masked[i] = &cp
+	}
+	for _, a := range masked {
 		a.OrderID = maskOrderID(a.OrderID)
 		a.Message = sanitizeAlarmMessage(a.Message)
 	}
 
-	return items, total, nil
+	return masked, total, nil
 }
 
 // maskOrderID 对运输单 ID 做展示层脱敏，仅保留前 3 位与后 2 位。
