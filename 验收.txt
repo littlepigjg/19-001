@@ -1,0 +1,52 @@
+缺陷详情
+
+缺陷 N：cold-slice-002【子切片写回污染原数组数据】
+
+1. 缺陷基础信息
+bug_id：【cold-slice-002】
+bug_category：【slice】
+
+2. 缺陷植入信息
+【internal/store/query.go 的 Paginate 直接返回 items[start:end] 子切片（空页返回 items[len(items):]），使返回的分页结果与调用方原始切片共享底层数组；internal/service/alarm_service.go 的 ListAlarms 在拿到该分页子切片后，原地对每个元素指针（*model.Alarm，指向 store 内存 map 中的底层告警对象）执行 maskOrderID/sanitizeAlarmMessage 脱敏写回，从而污染底层告警数据。两者跨文件协同：Paginate 制造切片别名，ListAlarms 的原地脱敏触发写回污染。】
+缺陷代码所在文件：【internal/store/query.go；internal/service/alarm_service.go】
+缺陷代码所在函数：【Paginate；ListAlarms（以及 maskOrderID、sanitizeAlarmMessage）】
+
+3. gold_root_cause（标准根因）
+文件：【internal/store/query.go】；【internal/service/alarm_service.go】，符号：【Paginate】；【AlarmService.ListAlarms / maskOrderID / sanitizeAlarmMessage】，失效机制：【Paginate 返回与原切片共享底层数组的子切片 items[start:end]（空页返回 items[len(items):]），AlarmService.ListAlarms 随后对该子切片中的元素指针原地脱敏修改 OrderID 与 Message；由于这些指针与 store 内存 map 中的 *model.Alarm 是同一对象，脱敏写回直接污染底层告警数据，导致后续 GetAlarm/ListAlarms 读取到被脱敏后的 OrderID（如 ord****12）而非原始 ord_mnopqr9012】
+
+4. Bugfix 题面（user_query）
+【用户在使用冷链温控监控系统时，调用 GET /api/v1/alarms 分页查询告警后，发现返回的告警 OrderID 被脱敏成 "ord****12" 形式，并且再次调用 GET /api/v1/alarms/{id} 查询单条告警时，底层数据也变成了脱敏后的值，原始 OrderID "ord_mnopqr9012" 丢失。期望分页查询只对返回结果做展示层脱敏，不能污染存储中的原始告警数据。请修复此问题。】
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+【用户在使用冷链温控监控系统时，调用 GET /api/v1/alarms 分页查询告警后，发现返回的告警 OrderID 被脱敏成 "ord****12" 形式，并且再次调用 GET /api/v1/alarms/{id} 查询单条告警时，底层数据也被污染成脱敏值。先别改代码，帮我定位一下这个问题的原因：为什么分页查询会对底层告警数据造成污染？问题出在哪个文件、哪个函数里？】
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestColdSlice002_PaginatePollutesStore$' -v
+
+验证用例实现位置：【internal/service/alarm_service_slice_test.go】
+验证用例函数：【TestColdSlice002_PaginatePollutesStore】
+测试输出会显式打印 RED（红灯，缺陷未修复）/ GREEN（绿灯，缺陷已修复）判定结果。
+
+本机单次实际运行结果：
+- 判定结果：RED（红灯，缺陷未修复）
+- go test 退出码：1
+- 关键输出：
+  === RUN   TestColdSlice002_PaginatePollutesStore
+  RED（红灯，缺陷未修复）：ListAlarms 原地脱敏污染了存储中的底层告警数据
+      alarm_service_slice_test.go:88: 底层告警 OrderID = "ord****12", 期望 "ord_mnopqr9012"（分页脱敏污染了底层数据）
+  --- FAIL: TestColdSlice002_PaginatePollutesStore (0.01s)
+  FAIL
+  FAIL	coldchain/internal/service	0.042s
+  FAIL
+
+7. success_criteria
+未修复（有缺陷）：
+  a) 分页查询告警（AlarmService.ListAlarms）后对返回元素做展示层脱敏，会原地修改底层 *model.Alarm 对象，导致随后 GetAlarm/再次 ListAlarms 读取到被脱敏后的 OrderID（如 "ord****12" 而非原始 "ord_mnopqr9012"），底层数据被污染。
+  b) 该缺陷为切片/指针别名导致的逻辑污染（非并发数据竞争），go test -race 不会报告 data race，重点表现为底层数据被静默篡改。
+  c) 验证命令 go test ./internal/service -count=1 -run '^TestColdSlice002_PaginatePollutesStore$' -v 单次运行判定为 RED（红灯，缺陷仍存在），go test 退出码为 1。
+修复后（无缺陷）：
+  1) 回归行为：分页查询告警仍正常返回，展示层脱敏仍生效（返回元素的 OrderID/Message 被正确脱敏）。
+  2) 缺陷修复验证：验证命令 go test ./internal/service -count=1 -run '^TestColdSlice002_PaginatePollutesStore$' -v 单次运行判定为 GREEN（绿灯，缺陷已修复）；GetAlarm/再次 ListAlarms 返回原始 OrderID（如 "ord_mnopqr9012"），底层数据不再被污染。
+  3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+  4) 静态检查：go vet ./... 无警告。
+  5) 竞态检测：go test -race ./... 无数据竞争。
