@@ -238,13 +238,13 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 
 	switch status {
 	case model.OrderStatusInTransit:
-		if order.Status == model.OrderStatusCancelled {
+		if order.Status != model.OrderStatusPending {
 			return nil, model.ErrInvalidStateTransition
 		}
 		now := time.Now()
 		order.ActualDeparture = &now
 	case model.OrderStatusArrived:
-		if order.Status == model.OrderStatusCancelled {
+		if order.Status != model.OrderStatusInTransit {
 			return nil, model.ErrInvalidStateTransition
 		}
 		now := time.Now()
