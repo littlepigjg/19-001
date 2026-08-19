@@ -121,11 +121,11 @@ func (s *OrderService) applyThreshold(order *model.TransportOrder, in CreateOrde
 	return nil
 }
 
-// GetOrder 查询运输单。
-func (s *OrderService) GetOrder(ctx context.Context, id string) (interface{}, error) {
-	order := s.store.FindOrder(id)
-	if order == nil {
-		return nil, model.ErrNotFound
+// GetOrder 查询运输单，不存在时返回 ErrNotFound。
+func (s *OrderService) GetOrder(ctx context.Context, id string) (*model.TransportOrder, error) {
+	order, err := s.store.FindOrder(id)
+	if err != nil {
+		return nil, err
 	}
 	return order, nil
 }

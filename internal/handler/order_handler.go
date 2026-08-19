@@ -3,7 +3,6 @@ package handler
 import (
 	"net/http"
 
-	"coldchain/internal/model"
 	"coldchain/internal/service"
 )
 
@@ -51,10 +50,6 @@ func (r *Router) getOrder(w http.ResponseWriter, req *http.Request) {
 	order, err := r.services.Order.GetOrder(req.Context(), pathParam(req, "id"))
 	if err != nil {
 		writeError(w, err)
-		return
-	}
-	if order == nil {
-		writeError(w, model.ErrNotFound)
 		return
 	}
 	writeOK(w, order)
