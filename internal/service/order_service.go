@@ -220,13 +220,13 @@ func (s *OrderService) UpdateOrder(ctx context.Context, id string, in UpdateOrde
 	}
 	order.UpdatedAt = time.Now()
 
-	if err := s.store.UpdateOrder(order); err != nil {
-		return nil, err
-	}
-
-	// 缺陷注入：温度区间校验被移到落盘之后，非法数据已被持久化。
+	// 温度区间校验需在落盘前执行，避免非法数据被持久化。
 	if order.MinTemp > order.MaxTemp {
 		return nil, model.ErrTemperatureOutOfRange
+	}
+
+	if err := s.store.UpdateOrder(order); err != nil {
+		return nil, err
 	}
 	return order, nil
 }

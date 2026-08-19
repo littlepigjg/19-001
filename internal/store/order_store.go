@@ -33,8 +33,9 @@ func (s *JSONStore) GetOrder(id string) (*model.TransportOrder, error) {
 	if !ok {
 		return nil, model.ErrNotFound
 	}
-	// 缺陷注入：直接返回内部共享指针，调用方可越过写锁修改 store 内存数据。
-	return o, nil
+	// 返回副本，避免调用方拿到内部共享指针后越过写锁修改 store 内存数据。
+	cp := *o
+	return &cp, nil
 }
 
 // FindOrderByOrderNo 按业务单号查询运输单。
