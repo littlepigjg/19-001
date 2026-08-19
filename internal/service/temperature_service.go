@@ -85,8 +85,6 @@ func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTem
 
 	alarm, triggered := s.evaluator.Evaluate(order, rec)
 	if triggered {
-		// 缺陷：用订单号覆盖告警的记录 ID，破坏与后台扫描去重键的一致性。
-		alarm.RecordID = in.OrderID
 		if err := s.store.CreateAlarm(alarm); err != nil {
 			s.log.CtxError(ctx, "create alarm failed", "err", err)
 			return rec, nil, err

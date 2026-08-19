@@ -1,0 +1,54 @@
+缺陷详情报告
+
+缺陷 1：cold-concur-006　实时上报与后台扫描并发写告警未去重
+
+1. 缺陷基础信息
+bug_id：cold-concur-006
+bug_category：concurrency
+
+2. 缺陷植入信息
+缺陷代码所在文件：internal/service/temperature_service.go；internal/service/alert_engine.go
+缺陷代码所在函数：temperature_service.go 的 RecordTemperature；alert_engine.go 的 alreadyAlarmed（由 scan 调用）
+
+具体错误代码写法与跨文件协同：
+文件 A（internal/service/temperature_service.go 的 RecordTemperature）在实时上报路径中，越界温度触发告警后，用运输单号 in.OrderID 覆盖了告警的去重键 RecordID，即新增 `alarm.RecordID = in.OrderID`，导致实时生成的告警其去重键与温度记录 ID 不一致。
+文件 B（internal/service/alert_engine.go 的 alreadyAlarmed，由后台 scan 调用）的去重判断把告警自身的唯一 ID 与温度记录 ID 比较，即 `if a.ID == recordID`，而不是 `if a.RecordID == recordID`，导致即使列表中存在已生成的告警也无法命中。
+二者协同：实时路径把去重键写成订单号，扫描路径又拿告警自身 ID 去比对，去重键的写入端与读取端在两个文件中双重错位，导致后台扫描无法识别实时路径已写入的告警，同一条越界温度记录被重复写入多条告警。
+
+3. gold_root_cause（标准根因）
+文件：internal/service/temperature_service.go；internal/service/alert_engine.go
+符号：temperature_service.go 的 RecordTemperature；alert_engine.go 的 alreadyAlarmed（scan 调用）
+失效机制：实时上报路径 RecordTemperature 在 Evaluate 生成告警后，用 in.OrderID 覆盖 alarm.RecordID，破坏告警与温度记录之间的去重键；后台扫描路径 scan 调用 alreadyAlarmed 时，用 a.ID（告警自身随机唯一 ID）与温度记录 ID 比对，而非 a.RecordID。二者叠加使去重键在两个文件间双重失效：实时告警的 RecordID 与温度记录 ID 不一致，扫描去重又比对错误字段，导致后台扫描每个周期都判定该记录尚未告警，反复调用 CreateAlarm 写入同一条越界记录的多条告警。
+
+4. Bugfix 题面（user_query）
+用户在使用冷链温控监控系统时，发现对一条运输中的运输单上报越界温度后，等待后台告警扫描周期，同一条温度记录会生成多条重复告警（例如上报一次越界温度 20.5°C 后，同一运输单出现多条针对同一温度记录的高温告警）。期望同一条越界温度记录只生成一条告警，实时上报与后台扫描不要重复写入告警。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链温控监控系统时，发现对一条运输中的运输单上报越界温度后，等待后台告警扫描周期，同一条温度记录会生成多条重复告警。先别改代码，帮我定位一下这个问题的原因：为什么实时上报和后台扫描会对同一条越界记录生成重复告警？去重逻辑失效在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugConcur006_DuplicateAlarmDedup$'
+
+验证用例实现文件：internal/service/alert_dedup_bug_test.go
+
+7. success_criteria
+未修复（有缺陷）：
+a) 上报越界温度（如疫苗运输单上报 20.5°C，阈值 2~8°C）并执行后台扫描后，同一运输单对同一条温度记录出现多条重复告警（实测为 2 条）。
+b) go test 验证命令通过断言「同一越界记录只有 1 条告警」检出重复告警（本缺陷为告警去重逻辑缺失，底层 JSONStore 已用读写锁保护，故 go test -race 不报数据竞争，去重缺陷通过告警计数断言检出）。
+c) go test 验证命令单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+修复后（无缺陷）：
+1) 回归行为：创建运输单、状态流转、上报温度、查询告警等原有功能均正常返回预期结果。
+2) 缺陷修复验证：go test 验证命令单次运行判定为 GREEN（绿灯，缺陷已修复），上报越界温度并执行后台扫描后，同一温度记录告警数恒为 1，不再重复写入。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争检测。
+
+验收运行结果（本机单次验证）
+运行命令：go test ./internal/service -count=1 -run '^TestBugConcur006_DuplicateAlarmDedup$'
+判定结果：RED
+退出码：1
+关键输出：
+  --- FAIL: TestBugConcur006_DuplicateAlarmDedup (0.00s)
+      alert_dedup_bug_test.go:64: 告警去重失败：期望同一条越界记录只有 1 条告警，实际 2 条
+  FAIL
+  FAIL    coldchain/internal/service      0.005s
