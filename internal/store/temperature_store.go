@@ -44,23 +44,18 @@ func (s *JSONStore) ListTemperatureRecords() ([]*model.TemperatureRecord, error)
 	return result, nil
 }
 
-// ListTemperatureRecordsByOrder 返回指定运输单的全部温度记录。
+// ListTemperatureRecordsByOrder 返回指定运输单的全部温度记录，按采集时间倒序。
+//
+// 注意：每次调用都返回一个新的切片，不复用任何缓存底层数组。
+// 早期实现把切片缓存于 s.orderTempCache 并直接返回该切片头，
+// 导致多个调用者共享同一底层数组：任一调用方对返回切片做 in-place 排序或写入
+// （如 stats 服务里 records[:0] 的 append）会污染所有调用方的视图，
+// 表现为多次查询结果不一致、数据被覆盖。故移除该缓存。
 func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.TemperatureRecord, error) {
 	s.mu.RLock()
-	if cached, ok := s.orderTempCache[orderID]; ok {
-		s.mu.RUnlock()
-		return cached, nil
-	}
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if cached, ok := s.orderTempCache[orderID]; ok {
-		return cached, nil
-	}
-
-	var result []*model.TemperatureRecord
+	result := make([]*model.TemperatureRecord, 0)
 	for _, r := range s.temps {
 		if r.OrderID == orderID {
 			result = append(result, r)
@@ -69,9 +64,6 @@ func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.Temp
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].RecordedAt.After(result[j].RecordedAt)
 	})
-
-	// 缓存并直接返回切片：后续调用将共享同一底层数组。
-	s.orderTempCache[orderID] = result
 	return result, nil
 }
 
