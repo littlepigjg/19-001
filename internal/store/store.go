@@ -78,8 +78,12 @@ func (s *JSONStore) init() error {
 	if s.sensors, err = loadEntities[model.Sensor](s.path(fileSensors)); err != nil {
 		return err
 	}
-	// 阈值规则集合采用懒加载：待首次写入阈值规则时再初始化对应 map。
-	// 此处不调用 loadEntities，由 threshold_store 的写入路径负责初始化。
+	// 阈值规则集合与其他实体一致，在初始化阶段一次性从磁盘加载。
+	// 若不在此处初始化，s.thresholds 保持为 nil，后续 CreateThresholdRule 等写操作
+	// 向 nil map 赋值会触发 "assignment to entry in nil map" panic。
+	if s.thresholds, err = loadEntities[model.ThresholdRule](s.path(fileThresholds)); err != nil {
+		return err
+	}
 	return nil
 }
 
