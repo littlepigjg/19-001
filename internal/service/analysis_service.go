@@ -107,8 +107,11 @@ func (s *AnalysisService) AnalyzeTemperature(ctx context.Context, orderID string
 	}
 	analysis.ExcursionCount = int64(len(analysis.Events))
 
-	// 缺陷注入点：未校验 nil 直接解引用实际发运/到达时间计算运输时长。
-	analysis.TransitDurationSeconds = order.ActualArrival.Sub(*order.ActualDeparture).Seconds()
+	// 实际发运/到达时间在运输单尚未发运时为 nil，直接解引用会触发 panic；
+	// 此情形下不存在运输时长，保持 0 即可。
+	if order.ActualDeparture != nil && order.ActualArrival != nil {
+		analysis.TransitDurationSeconds = order.ActualArrival.Sub(*order.ActualDeparture).Seconds()
+	}
 
 	return analysis, nil
 }

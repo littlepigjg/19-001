@@ -47,7 +47,6 @@ func (s *ReportService) OrderTimeline(ctx context.Context, orderID string) (*Ord
 	timeline := &OrderTimeline{Order: order}
 
 	// 跨文件协同：委托分析服务计算温度越界分析。
-	// AnalyzeTemperature 内部会直接解引用 order 的实际发运/到达时间（未校验 nil）。
 	analysis, err := NewAnalysisService(s.store).AnalyzeTemperature(ctx, orderID)
 	if err != nil {
 		return nil, err
@@ -76,9 +75,14 @@ func (s *ReportService) OrderTimeline(ctx context.Context, orderID string) (*Ord
 	}
 	timeline.Alarms = alarms
 
-	// 缺陷注入点：未校验 nil 直接解引用实际发运/到达时间并格式化。
-	timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
-	timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
+	// 实际发运/到达时间在运输单尚未发运时为 nil，需逐个判空后再格式化，
+	// 否则对 nil 指针调用方法会触发 panic。
+	if order.ActualDeparture != nil {
+		timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
+	}
+	if order.ActualArrival != nil {
+		timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
+	}
 
 	return timeline, nil
 }
