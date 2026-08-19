@@ -52,7 +52,9 @@ func (s *JSONStore) FindOrderByOrderNo(orderNo string) (*model.TransportOrder, e
 
 // ListOrders 返回全部运输单，按创建时间倒序排列。
 func (s *JSONStore) ListOrders() ([]*model.TransportOrder, error) {
-	// 缺陷：漏加读锁，直接遍历共享 map，与写操作并发时触发 "concurrent map read and map write"。
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	result := make([]*model.TransportOrder, 0, len(s.orders))
 	for _, o := range s.orders {
 		result = append(result, o)

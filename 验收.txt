@@ -1,0 +1,180 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：cold-concur-001
+bug_category：concurrency
+
+2. 缺陷植入信息
+缺陷描述：查询运输单列表漏加读锁，与写操作并发竞争，高并发下触发 "concurrent map read and map write" 致命错误。
+缺陷如何跨文件协同：文件 A（store 层）的 ListOrders 漏加 sync.RWMutex 读锁，直接遍历共享 map s.orders 并把指向 map 内部元素的指针原样返回；文件 B（service 层）的 ListOrders 在锁外对这批共享指针切片就地 sort.Slice，读取共享运输单的 CreatedAt 字段。并发调用 GET /api/v1/orders（读路径：文件 B 调用文件 A）与 POST /api/v1/orders（写路径：CreateOrder 向 s.orders 写入新元素）时，文件 A 的无锁 map 遍历与写路径的 map 写入发生竞态，触发运行时致命错误。
+缺陷代码所在文件：internal/store/order_store.go；internal/service/order_service.go
+缺陷代码所在函数：(*JSONStore).ListOrders；(*OrderService).ListOrders
+
+3. gold_root_cause（标准根因）
+文件：【internal/store/order_store.go】；【internal/service/order_service.go】，符号：【(*JSONStore).ListOrders】；【(*OrderService).ListOrders】，失效机制：【文件 A（order_store.go）的 ListOrders 方法漏加 sync.RWMutex 读锁，直接 range 遍历共享 map s.orders 并将指向 map 内部元素的指针原样返回；文件 B（order_service.go）的 ListOrders 方法在锁外对这些共享指针切片就地 sort.Slice、读取 CreatedAt 字段。并发调用 GET /api/v1/orders（走文件 B → 文件 A 的读路径）与 POST /api/v1/orders（走 CreateOrder 写路径，向 s.orders 写入新元素）时，文件 A 的无锁 map 遍历与写路径的 map 写入发生数据竞争，触发 runtime 致命错误 "concurrent map iteration and map write"（等价于 "concurrent map read and map write"），进程崩溃】
+
+4. Bugfix 题面（user_query）
+用户在使用冷链物流温控监控系统时，发现并发请求会导致服务崩溃。客户端同时发送查询运输单列表（GET /api/v1/orders）与创建运输单（POST /api/v1/orders）请求，服务端输出 "concurrent map read and map write"（新版本 Go 为 "concurrent map iteration and map write"）致命错误并退出。期望并发请求能够被正常处理，服务不发生崩溃。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链物流温控监控系统时，发现并发请求会导致服务崩溃。客户端同时发送查询运输单列表（GET /api/v1/orders）与创建运输单（POST /api/v1/orders）请求，服务端输出 "concurrent map read and map write" 致命错误并退出。先别改代码，帮我定位一下这个问题的原因：为什么并发请求会导致进程崩溃？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+#!/bin/bash
+set -euo pipefail
+
+# 切换到脚本所在目录（项目根目录）。
+cd "$(dirname "$0")"
+
+PORT=18080
+BASE="http://127.0.0.1:${PORT}"
+SERVER_BIN="./server"
+DATA_DIR="$(mktemp -d)"
+SERVER_LOG="$(mktemp)"
+RACE_LOG="$(mktemp)"
+
+SERVER_PID=""
+
+cleanup() {
+    if [ -n "$SERVER_PID" ]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$DATA_DIR"
+    rm -f "$SERVER_BIN" "$SERVER_LOG" "$RACE_LOG"
+}
+trap cleanup EXIT
+
+echo "===== 1) 编译：go build -o server ./cmd/server ====="
+go build -o "$SERVER_BIN" ./cmd/server
+echo "BUILD OK"
+
+echo ""
+echo "===== 2) 静态检查：go vet ./... ====="
+go vet ./...
+echo "VET OK"
+
+echo ""
+echo "===== 3) 回归测试（并发类加 -race）：go test -race ./... ====="
+set +e
+go test -race ./... > "$RACE_LOG" 2>&1
+RACE_EXIT=$?
+set -e
+tail -n 25 "$RACE_LOG" || true
+if [ "$RACE_EXIT" -eq 0 ]; then
+    echo "go test -race ./... : PASS"
+else
+    echo "go test -race ./... : FAIL（检测到并发缺陷 / 数据竞争）"
+fi
+
+echo ""
+echo "===== 4) 单次验证测试：启动服务 -> 触发并发 -> 检查 -> 清理 ====="
+DATA_DIR="$DATA_DIR" SERVER_PORT="$PORT" "$SERVER_BIN" -seed > "$SERVER_LOG" 2>&1 &
+SERVER_PID=$!
+
+# 等待服务就绪。
+READY=0
+for i in $(seq 1 100); do
+    if curl -s -o /dev/null --max-time 2 "$BASE/health" 2>/dev/null; then
+        READY=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$READY" -ne 1 ]; then
+    echo "服务启动失败，日志如下："
+    tail -n 30 "$SERVER_LOG" || true
+    exit 1
+fi
+echo "服务已就绪：$BASE/health"
+
+# 预创建一批空闲车辆，保证后续订单写入能进入共享 orders map 的写路径。
+VEHICLE_IDS=()
+set +e
+for i in $(seq 1 40); do
+    resp="$(curl -s --max-time 3 -X POST "$BASE/api/v1/vehicles" \
+        -H 'Content-Type: application/json' \
+        -d "{\"plate_number\":\"VH$(printf '%03d' "$i")\",\"type\":\"refrigerated\",\"max_capacity\":10}" 2>/dev/null || true)"
+    vid="$(printf '%s' "$resp" | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4 || true)"
+    if [ -n "$vid" ]; then
+        VEHICLE_IDS+=("$vid")
+    fi
+done
+set -e
+echo "预创建可用车辆数：${#VEHICLE_IDS[@]}"
+
+# 并发触发：交错发送 GET /api/v1/orders（读）与 POST /api/v1/orders（写）。
+# 注意：并发请求放在子 shell 中执行，避免外层的 `wait` 误等待仍在运行的服务进程。
+set +e
+(
+    for i in $(seq 1 100); do
+        curl -s -o /dev/null --max-time 5 "$BASE/api/v1/orders?page=1&size=100" 2>/dev/null &
+        if [ "$i" -le "${#VEHICLE_IDS[@]}" ]; then
+            vid="${VEHICLE_IDS[$((i - 1))]}"
+            curl -s -o /dev/null --max-time 5 -X POST "$BASE/api/v1/orders" \
+                -H 'Content-Type: application/json' \
+                -d "{\"order_no\":\"VERIFY-${i}\",\"route_id\":\"rt_0001\",\"vehicle_id\":\"${vid}\",\"sensor_id\":\"sen_0001\",\"goods_type\":\"vaccine\"}" 2>/dev/null &
+        fi
+    done
+    wait
+)
+set -e
+
+# 给致命错误留出落日志的时间。
+sleep 1
+
+# 检查服务进程是否崩溃，以及日志是否出现并发 map 读写致命错误。
+CRASHED=0
+if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    CRASHED=1
+fi
+PANIC=0
+if grep -qE "concurrent map (read|iteration) and map write" "$SERVER_LOG" 2>/dev/null; then
+    PANIC=1
+fi
+
+echo "服务进程存活：$([ "$CRASHED" -eq 0 ] && echo yes || echo no)"
+echo "日志出现并发 map 读写致命错误：$([ "$PANIC" -eq 1 ] && echo yes || echo no)"
+if [ "$PANIC" -eq 1 ]; then
+    echo "--- 致命错误关键日志 ---"
+    grep -E "concurrent map (read|iteration) and map write" "$SERVER_LOG" | head -n 3 || true
+fi
+
+# 停掉服务（若还存活）。
+if [ "$CRASHED" -eq 0 ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+fi
+SERVER_PID=""
+
+echo ""
+echo "===== 5) 判定 ====="
+if [ "$RACE_EXIT" -ne 0 ] || [ "$CRASHED" -eq 1 ] || [ "$PANIC" -eq 1 ]; then
+    echo "判定结果：RED（红灯，缺陷存在）"
+    exit 1
+else
+    echo "判定结果：GREEN（绿灯，缺陷已修复）"
+    exit 0
+fi
+7. success_criteria
+未修复（有缺陷）：
+a) 并发调用 GET /api/v1/orders 与 POST /api/v1/orders（或并发运行 ListOrders 读与订单写入）时，服务触发 runtime 致命错误 "concurrent map iteration and map write"（等价于 "concurrent map read and map write"），进程崩溃；
+b) go test -race ./... 检测到数据竞争 / 致命错误（coldchain/internal/store.TestListOrdersConcurrentWrite 失败）；
+c) 验证脚本 verify.sh 单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+
+修复后（无缺陷）：
+1) 回归行为：正常创建运输单、查询运输单列表、查询单条运输单等操作均成功返回预期结果，原有功能不受影响；
+2) 缺陷修复验证：验证脚本 verify.sh 单次运行判定为 GREEN（绿灯，缺陷已修复），并发请求不再导致异常或错误结果，进程正常存活；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。
+
+验收脚本实际运行结果（本机单次运行）
+- 判定结果：RED（红灯，缺陷存在）
+- 退出码：1
+- 关键输出摘要：
+  * go build -o server ./cmd/server：BUILD OK
+  * go vet ./...：VET OK
+  * go test -race ./...：FAIL，触发 fatal error: concurrent map iteration and map write，位于 internal/store/order_store.go:57（(*JSONStore).ListOrders）
+  * 单次验证测试（HTTP 并发触发）：服务启动成功、健康检查通过、预创建可用车辆数 40；本次 HTTP 并发触发未导致进程退出（服务进程存活：yes），缺陷由 go test -race 稳定复现并判定为 RED
+  * 最终判定：判定结果：RED（红灯，缺陷存在）
