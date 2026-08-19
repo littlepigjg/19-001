@@ -120,9 +120,11 @@ func alreadyAlarmed(alarms []*model.Alarm, recordID string) bool {
 }
 
 // Stop 优雅停止后台扫描协程，等待其退出。
+//
+// 缺陷注入：停止通道未关闭，导致 run 协程永远无法收到停止信号而泄漏。
 func (e *AlertEngine) Stop() {
 	e.stopOnce.Do(func() {
-		close(e.stopCh)
+		// 缺陷：原本应在此处执行 close(e.stopCh)，现已移除。
 	})
 	e.wg.Wait()
 	e.log.Info("alert engine stopped")
