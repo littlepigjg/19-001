@@ -1,0 +1,62 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：【cold-slice-001】
+bug_category：【slice】
+
+2. 缺陷植入信息
+【在 JSONStore 结构体上新增 orderTempCache map[string][]*model.TemperatureRecord 字段用于缓存每个运输单的温度记录切片；ListTemperatureRecordsByOrder 首次查询时构建切片并缓存，之后直接返回缓存切片（与缓存共享底层数组）。StatsService.TemperatureStats 通过 outOfRange := records[:0] 复用返回切片的底层数组，再用 append 写入越界记录，从而覆盖缓存中的原始记录指针，导致统计结果（min/avg/越界数）错乱，并污染后续查询。】
+缺陷代码所在文件：【internal/store/store.go；internal/store/temperature_store.go；internal/service/stats_service.go】
+缺陷代码所在函数：【JSONStore.init（新增字段并初始化）；JSONStore.ListTemperatureRecordsByOrder；StatsService.TemperatureStats】
+
+3. gold_root_cause（标准根因）
+文件：【internal/store/store.go；internal/store/temperature_store.go；internal/service/stats_service.go】，符号：【JSONStore.orderTempCache；JSONStore.ListTemperatureRecordsByOrder；StatsService.TemperatureStats】，失效机制：【store.go 在 JSONStore 上新增 orderTempCache 字段并在 init 中初始化；temperature_store.go 的 ListTemperatureRecordsByOrder 将构建好的 result 切片缓存进 orderTempCache 后直接返回该切片，使调用方与缓存共享同一底层数组；stats_service.go 的 TemperatureStats 用 outOfRange := records[:0] 复用该底层数组后 append 越界记录，append 写入覆盖了缓存切片索引 0 处的原始记录指针，使 records 从 [R0(5℃),R1(30℃),R2(6℃)] 变为 [R1,R1,R2]，随后统计 min 由 5 错算为 6、avg 由 13.67 错算为 22，后续查询继续读到被覆盖的数据。】
+
+4. Bugfix 题面（user_query）
+【用户调用 GET /api/v1/stats/temperature?order_id=xxx 查询运输单温度统计，发现统计结果错误。同一运输单存在三条温度记录 5℃、30℃、6℃（允许区间 2~8℃），期望返回 min=5、max=30、avg≈13.67、越界数=1，但实际返回 min=6、avg=22，且多次查询结果不一致、数据被覆盖。请修复此问题，使温度统计结果正确、不被覆盖。】
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+【用户调用 GET /api/v1/stats/temperature?order_id=xxx 查询温度统计，发现 min、avg 结果错误（温度 5/30/6 时 min 变成 6、avg 变成 22，且多次查询结果不一致）。先别改代码，帮我定位原因：为什么统计结果会被覆盖/错乱？问题出在哪个文件、哪个函数里？（可运行 go test ./internal/service -count=1 -run '^TestBugColdSlice001_TemperatureStats$' -v 复现）】
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugColdSlice001_TemperatureStats$' -v
+
+验证用例已实现为 .go 测试文件：internal/service/stats_service_bug_test.go（位于缺陷所在 service 包内，可直接 go test 运行）。
+
+本机实际运行结果（缺陷未修复，单次验证测试）：
+判定：RED（红灯，缺陷未修复）
+退出码：1
+关键输出：
+=== RUN   TestBugColdSlice001_TemperatureStats
+    stats_service_bug_test.go:64: Min 不匹配: got 6, want 5
+    stats_service_bug_test.go:68: Avg 不匹配: got 22, want 13.666666666666666
+RED（红灯，缺陷未修复）
+    stats_service_bug_test.go:86: 温度统计结果被覆盖/错乱: min=6 avg=22 out_of_range=1
+--- FAIL: TestBugColdSlice001_TemperatureStats (0.00s)
+FAIL
+FAIL    coldchain/internal/service      0.012s
+FAIL
+
+补充说明：对 temperature_store.go 与 stats_service.go 应用跨文件修复后，同一条 go test 命令判定为 GREEN（绿灯，缺陷已修复），退出码 0，关键输出含「GREEN（绿灯，缺陷已修复）」，证明该验证用例为有效回归测试。
+
+7. success_criteria
+未修复（有缺陷）：
+a) 对存在 5℃、30℃、6℃ 三条温度记录（允许区间 2~8℃）的运输单调用 TemperatureStats，返回 min=6、avg=22，而非期望的 min=5、avg≈13.67，统计结果被覆盖/错乱。
+b) go test 验证命令单次运行判定为 RED（红灯，缺陷仍存在），退出码 1，输出含「RED（红灯，缺陷未修复）」。
+c) 该缺陷为确定性的 slice 逻辑覆盖错误：append 复用底层数组覆盖原始记录，无需并发即可稳定复现数据错乱。
+
+修复后（无缺陷）：
+1) 回归行为：正常的运输单创建、温度记录写入、温度统计均返回预期结果，原有功能不受影响。
+2) 缺陷修复验证：go test 验证命令单次运行判定为 GREEN（绿灯，缺陷已修复），退出码 0；同一运输单统计返回 min=5、avg≈13.67、越界数=1，不再被覆盖或错乱。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争检测（本缺陷为 slice 逻辑覆盖型，修复后无并发安全问题）。
+
+验收测试要求：
+1. 验证用例已实现为 .go 测试文件 internal/service/stats_service_bug_test.go，位于缺陷所在 service 包内，可直接 go test 运行，未使用 bash 脚本或 docker run。
+2. verify_cmds 为 go test 命令格式。
+3. 测试用例可触发缺陷：缺陷未修复时 go test 失败（RED）；缺陷已修复时 go test 通过（GREEN）。
+4. 判定：go test 失败（缺陷未修复）为 RED（红灯）；go test 通过（缺陷已修复）为 GREEN（绿灯）。
+5. 测试文件显式打印判定结果：缺陷存在时打印「RED（红灯，缺陷未修复）」，缺陷修复时打印「GREEN（绿灯，缺陷已修复）」，不依赖错误信息自行判断红绿。
+6. 测试文件独立可运行，不依赖外部环境变量。
+7. 测试文件已保存为项目内 .go 文件，并已在本机实际运行，真实运行结果（RED + 退出码 1）已记录于上文第 6 节。

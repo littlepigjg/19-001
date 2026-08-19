@@ -74,8 +74,8 @@ func (s *StatsService) TemperatureStats(ctx context.Context, orderID string) (*T
 		return &TemperatureStats{OrderID: orderID}, nil
 	}
 
-	// 收集越界记录：错误地复用 records 的底层数组，append 会覆盖原始记录。
-	outOfRange := records[:0]
+	// 收集越界记录：使用独立切片，避免复用 records 的底层数组覆盖原始记录。
+	var outOfRange []*model.TemperatureRecord
 	for _, r := range records {
 		if !order.IsTemperatureOK(r.Temperature) {
 			outOfRange = append(outOfRange, r)

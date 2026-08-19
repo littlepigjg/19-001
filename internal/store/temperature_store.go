@@ -48,8 +48,9 @@ func (s *JSONStore) ListTemperatureRecords() ([]*model.TemperatureRecord, error)
 func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.TemperatureRecord, error) {
 	s.mu.RLock()
 	if cached, ok := s.orderTempCache[orderID]; ok {
+		cp := cloneTemperatureRecords(cached)
 		s.mu.RUnlock()
-		return cached, nil
+		return cp, nil
 	}
 	s.mu.RUnlock()
 
@@ -57,7 +58,7 @@ func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.Temp
 	defer s.mu.Unlock()
 
 	if cached, ok := s.orderTempCache[orderID]; ok {
-		return cached, nil
+		return cloneTemperatureRecords(cached), nil
 	}
 
 	var result []*model.TemperatureRecord
@@ -70,9 +71,19 @@ func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.Temp
 		return result[i].RecordedAt.After(result[j].RecordedAt)
 	})
 
-	// 缓存并直接返回切片：后续调用将共享同一底层数组。
-	s.orderTempCache[orderID] = result
+	// 缓存独立副本，避免调用方与缓存共享底层数组而被意外覆盖。
+	s.orderTempCache[orderID] = cloneTemperatureRecords(result)
 	return result, nil
+}
+
+// cloneTemperatureRecords 复制温度记录切片，隔离底层数组。
+func cloneTemperatureRecords(in []*model.TemperatureRecord) []*model.TemperatureRecord {
+	if in == nil {
+		return nil
+	}
+	out := make([]*model.TemperatureRecord, len(in))
+	copy(out, in)
+	return out
 }
 
 // ListTemperatureRecordsSince 返回采集时间晚于指定时刻的温度记录。
