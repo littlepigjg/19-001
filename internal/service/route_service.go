@@ -55,7 +55,12 @@ func (s *RouteService) CreateRoute(ctx context.Context, in CreateRouteInput) (*m
 		}
 		seen[sid] = true
 
+		// GetStation 在站点不存在时返回 (nil, nil)，必须显式判空，
+		// 否则后续解引用 st.Code 会触发 nil pointer dereference panic。
 		st, _ := s.store.GetStation(sid)
+		if st == nil {
+			return nil, model.ErrStationNotFound
+		}
 		if st.Code == "" {
 			return nil, model.ErrStationNotFound
 		}
