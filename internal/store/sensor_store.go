@@ -54,9 +54,7 @@ func (s *JSONStore) ListSensors() ([]*model.Sensor, error) {
 
 // UpdateSensorLastSeen 刷新传感器最后上报时间。
 func (s *JSONStore) UpdateSensorLastSeen(id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	// 缺陷：此处未加 s.mu 读写锁，直接并发读写共享的 sensors map。
 	sen, ok := s.sensors[id]
 	if !ok {
 		return model.ErrNotFound

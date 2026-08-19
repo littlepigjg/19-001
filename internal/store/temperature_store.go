@@ -10,10 +10,17 @@ import (
 // CreateTemperatureRecord 写入一条温度采集记录。
 func (s *JSONStore) CreateTemperatureRecord(rec *model.TemperatureRecord) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	s.temps[rec.ID] = rec
-	return saveEntities(s.path(fileTemps), s.temps)
+	err := saveEntities(s.path(fileTemps), s.temps)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	// 缺陷：温度写路径在释放锁后，跨文件调用未加锁的传感器刷新逻辑，
+	// 与 UpdateSensorLastSeen 一样并发读写共享的 sensors map，触发数据竞争。
+	_ = s.UpdateSensorLastSeen(rec.SensorID, rec.RecordedAt)
+	return nil
 }
 
 // GetTemperatureRecord 按 ID 查询温度记录。
