@@ -1,0 +1,123 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：cold-concur-003
+bug_category：concurrency
+
+2. 缺陷植入信息
+缺陷名称：停止通道未关闭导致告警引擎 goroutine 泄露
+文件 A 的 AlertEngine.Stop 方法移除了 close(e.stopCh)，导致停止通道永远不被关闭；文件 B 的 main 使用永不取消的 context.Background 启动告警引擎，使 run 协程只能依赖 Stop() 关闭 stopCh 来退出。二者叠加：SIGTERM 触发优雅关闭时 main 调用 Engine.Stop() 会永久阻塞在 wg.Wait()，后台扫描协程永远收不到停止信号而泄漏，进程关闭后残留 goroutine、资源未释放。
+缺陷代码所在文件：internal/service/alert_engine.go；cmd/server/main.go
+缺陷代码所在函数：AlertEngine.Stop；main
+
+3. gold_root_cause（标准根因）
+文件：internal/service/alert_engine.go；cmd/server/main.go，符号：AlertEngine.Stop；main，失效机制：cmd/server/main.go 的 main 用永不取消的 context.Background 调用 AlertEngine.Start，使 run 协程只能依赖 Stop() 关闭 stopCh 退出；而 internal/service/alert_engine.go 的 AlertEngine.Stop 中未执行 close(e.stopCh)，stopCh 永远不关闭。二者叠加，SIGTERM 触发优雅关闭时 main 调用 Engine.Stop() 阻塞在 wg.Wait()，run 协程永远收不到停止信号而泄漏，进程残留 goroutine、资源未释放。
+
+4. Bugfix 题面（user_query）
+用户在使用冷链物流温控监控服务时，启动服务后向进程发送 SIGTERM（或 SIGINT）触发优雅关闭，进程长时间无法退出，一直卡在关闭阶段。观察发现后台告警引擎的 goroutine 仍然存活、相关资源未释放。期望发送 SIGTERM 后进程能够正常、干净地退出，不残留告警引擎 goroutine。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链物流温控监控服务时，启动服务后向进程发送 SIGTERM 触发优雅关闭，进程长时间无法退出，一直卡在关闭阶段，后台告警引擎 goroutine 残留、资源未释放。先别改代码，帮我定位一下这个问题的原因：为什么 SIGTERM 后进程无法正常退出？问题出在哪个文件、哪个函数里？停止通道应该在哪里被关闭却没有关闭？
+
+6. verify_cmds（完整可执行命令）
+bash
+#!/bin/bash
+set -e
+
+# 进入脚本所在目录（项目根目录）
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+BIN="./server"
+PORT=18080
+HEALTH_URL="http://127.0.0.1:${PORT}/health"
+
+echo "==> [1/5] 编译"
+go build -o "$BIN" ./cmd/server
+
+echo "==> [2/5] 静态检查 go vet"
+go vet ./...
+
+echo "==> [3/5] 回归测试 go test（并发类加 -race）"
+go test -race ./...
+
+echo "==> [4/5] 单次验证：编译 -> 启动 -> 触发 SIGTERM -> 检查是否泄漏"
+SERVER_PORT="${PORT}" "$BIN" &
+PID=$!
+
+# 等待服务就绪
+ready=0
+for i in $(seq 1 40); do
+  if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+
+if [ "$ready" -ne 1 ]; then
+  echo "ERROR: 服务未能就绪"
+  kill -9 "$PID" 2>/dev/null || true
+  wait "$PID" 2>/dev/null || true
+  exit 2
+fi
+
+echo "    服务已就绪，PID=$PID"
+
+# 触发缺陷：发送 SIGTERM，观察进程是否能正常退出
+kill -TERM "$PID"
+
+exited=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$PID" 2>/dev/null; then
+    exited=1
+    break
+  fi
+  sleep 0.1
+done
+
+if [ "$exited" -ne 1 ]; then
+  echo "    进程在 SIGTERM 后 5 秒仍未退出，告警引擎 goroutine 泄漏"
+  echo "RESULT: RED (缺陷存在，关闭后进程残留 goroutine、资源未释放)"
+  kill -9 "$PID" 2>/dev/null || true
+  wait "$PID" 2>/dev/null || true
+  echo "==> [5/5] 清理"
+  rm -f "$BIN"
+  echo "VERIFY DONE (RED)"
+  exit 1
+fi
+
+wait "$PID" 2>/dev/null || true
+echo "    进程在 SIGTERM 后正常退出"
+echo "RESULT: GREEN (缺陷已修复，关闭后无残留 goroutine)"
+
+echo "==> [5/5] 清理"
+rm -f "$BIN"
+echo "VERIFY DONE (GREEN)"
+========== 单次验证运行结果 ==========
+判定结果：RED（红灯，缺陷存在）
+退出码：1
+关键输出摘要：
+- go build ./... 编译通过
+- go vet ./... 无警告
+- go test -race ./... 全部通过（各包均无测试文件，编译通过）
+- 服务启动后 /health 返回 200，服务已就绪（PID=94923）
+- 发送 SIGTERM 后进程 5 秒仍未退出，判定告警引擎 goroutine 泄漏
+- 关键输出：
+  {"level":"info","message":"alert engine started","fields":{"component":"alert_engine","interval":"30s"}}
+  {"level":"info","message":"shutdown signal received","fields":{"signal":"terminated"}}
+  进程在 SIGTERM 后 5 秒仍未退出，告警引擎 goroutine 泄漏
+  RESULT: RED (缺陷存在，关闭后进程残留 goroutine、资源未释放)
+  VERIFY DONE (RED)
+
+7. success_criteria
+未修复（有缺陷）：
+a) 启动服务后向进程发送 SIGTERM，进程无法正常退出，一直卡在关闭阶段，后台告警引擎 goroutine 残留、资源未释放；
+b) 该缺陷为生命周期/并发类 goroutine 泄漏，表现为关闭阶段永久阻塞，而非数据竞争；
+c) 验证脚本 verify.sh 单次运行判定为 RED（红灯，缺陷仍存在，退出码 1）。
+
+修复后（无缺陷）：
+1) 回归行为：服务可正常编译、启动，/health 健康检查正常返回 200，原有业务接口不受影响；
+2) 缺陷修复验证：验证脚本 verify.sh 单次运行判定为 GREEN（绿灯，缺陷已修复），发送 SIGTERM 后进程在限定时间内正常退出，不残留告警引擎 goroutine；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。
