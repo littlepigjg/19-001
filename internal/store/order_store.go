@@ -38,6 +38,22 @@ func (s *JSONStore) GetOrder(id string) (*model.TransportOrder, error) {
 	return &cp, nil
 }
 
+// FindOrder 按 ID 查找运输单，返回接口类型以便上层统一判空。
+// 缺陷：未找到时返回携带 nil 指针的接口，而非返回错误，
+// 导致调用方以 `order == nil` 判空时误判为“存在”。
+func (s *JSONStore) FindOrder(id string) interface{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	o, ok := s.orders[id]
+	if !ok {
+		var p *model.TransportOrder
+		return p
+	}
+	cp := *o
+	return &cp
+}
+
 // FindOrderByOrderNo 按业务单号查询运输单。
 func (s *JSONStore) FindOrderByOrderNo(orderNo string) (*model.TransportOrder, error) {
 	s.mu.RLock()
