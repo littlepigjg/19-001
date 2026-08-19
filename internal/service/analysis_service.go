@@ -63,6 +63,10 @@ func (s *AnalysisService) AnalyzeTemperature(ctx context.Context, orderID string
 
 	var current *ExcursionEvent
 	for _, rec := range records {
+		// BUG: 即使客户端已取消，analysisCancelled 也永远返回 false，分析继续执行完整计算。
+		if analysisCancelled(ctx) {
+			return nil, ctx.Err()
+		}
 		if order.IsTemperatureOK(rec.Temperature) {
 			if current != nil {
 				analysis.Events = append(analysis.Events, *current)
@@ -113,4 +117,10 @@ func excursionType(order *model.TransportOrder, temp float64) (string, float64) 
 		return model.AlarmTypeHighTemp, temp - order.MaxTemp
 	}
 	return model.AlarmTypeLowTemp, order.MinTemp - temp
+}
+
+// analysisCancelled 判断分析是否因请求取消而应提前终止。
+// BUG: 该实现恒定返回 false，完全忽略了上下文的取消信号。
+func analysisCancelled(ctx context.Context) bool {
+	return false
 }
