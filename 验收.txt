@@ -1,0 +1,47 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：cold-other-001
+bug_category：other
+
+2. 缺陷植入信息
+运输单状态机校验被弱化：model 层的 IsFinished 漏判 cancelled 状态，service 层的 UpdateOrderStatus 将 in_transit/arrived 的前置状态校验由“必须处于特定前驱状态”弱化为“仅拒绝 cancelled”，两者协同使非法状态流转被接受（如 pending 直接置为 arrived、arrived 回退到 in_transit、cancelled 再次取消）。
+缺陷代码所在文件：internal/model/transport_order.go；internal/service/order_service.go
+缺陷代码所在函数：TransportOrder.IsFinished；OrderService.UpdateOrderStatus
+
+3. gold_root_cause（标准根因）
+文件：【internal/model/transport_order.go】；【internal/service/order_service.go】，符号：【TransportOrder.IsFinished】；【OrderService.UpdateOrderStatus】，失效机制：【文件 internal/model/transport_order.go 的 TransportOrder.IsFinished 仅把 OrderStatusArrived 判定为已结束，漏判 OrderStatusCancelled；文件 internal/service/order_service.go 的 OrderService.UpdateOrderStatus 在 in_transit 与 arrived 两个分支中，把前置状态校验从“必须等于特定前驱状态”改为“仅不等于 cancelled”即放行。两者跨文件协同后，状态机约束整体失效：pending 单可被直接置为 arrived（跳过 in_transit）、arrived 单可回退为 in_transit、cancelled 单可再次取消，非法状态流转未返回 ErrInvalidStateTransition 而被错误接受。】
+
+4. Bugfix 题面（user_query）
+用户在使用冷链运输单管理功能时，发现运输单状态可以被非法跳转：一张 pending 状态的运输单可以直接被置为 arrived（跳过 in_transit），已到达（arrived）的运输单还能被改回 in_transit，已取消（cancelled）的运输单还能再次取消。期望系统对非法状态流转返回错误，仅允许 pending->in_transit->arrived 以及未结束单->cancelled 的合法流转。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链运输单管理功能时，发现运输单状态可以被非法跳转：pending 单可直接置为 arrived，已到达单可改回 in_transit，已取消单还能再次取消。先别改代码，帮我定位一下这个问题的原因：为什么状态流转校验没有拦截这些非法流转？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugOther001_IllegalStateTransition$'
+验证用例已实现为 .go 测试文件：internal/service/order_status_bug_test.go（缺陷所在包内，可直接 go test 运行），测试输出中显式打印 RED/GREEN 判定结果。
+本机实际运行结果（缺陷未修复）：
+- 判定：RED（红灯，缺陷未修复）
+- 退出码：1
+- 关键输出：
+  === RUN   TestBugOther001_IllegalStateTransition
+  RED（红灯，缺陷未修复）：pending -> arrived 未返回 ErrInvalidStateTransition，非法流转被错误接受
+      order_status_bug_test.go:51: expected ErrInvalidStateTransition for pending -> arrived, got err=<nil>
+  --- FAIL: TestBugOther001_IllegalStateTransition (0.00s)
+  FAIL
+  FAIL    coldchain/internal/service      0.005s
+  FAIL
+
+7. success_criteria
+未修复（有缺陷）：
+a) 调用 OrderService.UpdateOrderStatus 将一张 pending 状态的运输单置为 arrived 时，未返回 model.ErrInvalidStateTransition，而是成功返回（err == nil），非法状态流转被错误接受。
+b) 本缺陷为状态机/边界校验类（other）缺陷，不涉及数据竞争，go test -race 不会报告数据竞争；缺陷表现为业务校验缺失。
+c) go test 验证命令 go test ./internal/service -count=1 -run '^TestBugOther001_IllegalStateTransition$' 单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+
+修复后（无缺陷）：
+1) 回归行为：合法的 pending->in_transit->arrived 流转、未结束单->cancelled 流转均正常成功，原有创建/查询/更新运输单功能不受影响。
+2) 缺陷修复验证：go test ./internal/service -count=1 -run '^TestBugOther001_IllegalStateTransition$' 单次运行判定为 GREEN（绿灯，缺陷已修复），pending->arrived 非法流转返回 ErrInvalidStateTransition，不再被接受。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争检测。
