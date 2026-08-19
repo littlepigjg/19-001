@@ -242,7 +242,8 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 
 	switch status {
 	case model.OrderStatusInTransit:
-		// 缺陷：未设置实际发运时间 ActualDeparture。
+		now := time.Now()
+		order.ActualDeparture = &now
 	case model.OrderStatusArrived:
 		now := time.Now()
 		order.ActualArrival = &now

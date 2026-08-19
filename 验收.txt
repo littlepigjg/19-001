@@ -1,0 +1,82 @@
+缺陷详情
+
+缺陷 N：cold-other-005【订单状态流转校验不完整且未记录实际发运时间】
+
+1. 缺陷基础信息
+bug_id：cold-other-005
+bug_category：other
+
+2. 缺陷植入信息
+文件 A 的 TransportOrder.CanTransitionTo 新增了状态流转判定，但对目标状态 arrived 只写了
+「return o.Status != OrderStatusArrived」，没有校验当前状态必须为 in_transit，导致 pending/cancelled
+都可以直接流转为 arrived。文件 B 的 OrderService.UpdateOrderStatus 改为完全信任 CanTransitionTo 的
+返回值做流转校验，并且在 in_transit 分支漏掉了「order.ActualDeparture = &now」。两者协同：模型层
+放宽了状态机约束（非法流转被放行），服务层又未在合法流转时补齐实际发运时间（时间戳缺失），
+最终导致非法流转被接受且领域字段更新不完整。
+
+缺陷代码所在文件：internal/model/transport_order.go；internal/service/order_service.go
+缺陷代码所在函数：TransportOrder.CanTransitionTo；OrderService.UpdateOrderStatus
+
+3. gold_root_cause（标准根因）
+文件：internal/model/transport_order.go；internal/service/order_service.go，符号：TransportOrder.CanTransitionTo；OrderService.UpdateOrderStatus，失效机制：CanTransitionTo 对目标状态 arrived 仅判断「o.Status != OrderStatusArrived」，把 pending→arrived、cancelled→arrived 等非法流转误判为合法；UpdateOrderStatus 又完全信任 CanTransitionTo 的返回值，并在 in_transit 分支未设置 ActualDeparture，导致订单可越过 in_transit 直接到达、且合法发运时实际发运时间为空，状态机约束与领域字段更新双重失效。
+
+4. Bugfix 题面（user_query）
+【用户在使用冷链运输单状态流转功能时发现：把一张 pending 状态的运输单直接流转为 arrived 时，接口竟然返回成功，而不是返回非法状态流转错误；同时把 pending 正常流转为 in_transit 后，返回的运输单里 actual_departure（实际发运时间）为空。期望：只有 in_transit 才能流转为 arrived，pending 直接跳 arrived 应被拒绝；pending 流转为 in_transit 时应正确记录 actual_departure。请修复此问题。】
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+【用户在使用冷链运输单状态流转功能时发现：把 pending 状态的运输单直接流转为 arrived 返回成功（而不是非法流转错误），把 pending 正常流转为 in_transit 后 actual_departure 为空。先别改代码，帮我定位这个问题的原因：为什么非法状态流转会被接受？为什么发运时间没有被记录？问题出在哪个文件、哪个函数里？】
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugColdOther005_OrderStateTransition$' -v
+
+真实运行结果（缺陷未修复）：
+RED（红灯，缺陷未修复）
+退出码：1
+关键输出：
+=== RUN   TestBugColdOther005_OrderStateTransition
+缺陷触发：pending 直接流转为 arrived 被接受，实际状态="arrived"
+缺陷触发：in_transit 流转后 ActualDeparture 仍为 nil
+RED（红灯，缺陷未修复）：订单状态流转校验不完整
+--- FAIL: TestBugColdOther005_OrderStateTransition (0.00s)
+FAIL
+FAIL    coldchain/internal/service      0.004s
+FAIL
+
+7. success_criteria
+未修复（有缺陷）：
+a) 调用 OrderService.UpdateOrderStatus 将 pending 订单流转为 arrived 时返回成功（期望返回 model.ErrInvalidStateTransition）
+b) 调用 OrderService.UpdateOrderStatus 将 pending 订单流转为 in_transit 时，返回订单的 ActualDeparture 为 nil
+c) go test 验证命令单次运行判定为 RED（红灯，缺陷仍存在），退出码 1
+
+修复后（无缺陷）：
+1) 回归行为：pending→in_transit→arrived 的正常流转成功，in_transit 后 actual_departure 被正确记录；pending→arrived、cancelled→arrived 等非法流转返回 ErrInvalidStateTransition；创建订单、查询订单、取消订单等原有功能正常。
+2) 缺陷修复验证：go test 验证命令单次运行判定为 GREEN（绿灯，缺陷已修复），pending→arrived 不再被接受，pending→in_transit 后 actual_departure 非空。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争。
+
+验收测试
+
+测试文件：internal/service/order_service_state_test.go
+测试函数：TestBugColdOther005_OrderStateTransition
+验证命令：go test ./internal/service -count=1 -run '^TestBugColdOther005_OrderStateTransition$' -v
+
+修复方案（修复需同时修改 2 个文件，改动行数大于 10 行）：
+文件 1：internal/model/transport_order.go 的 TransportOrder.CanTransitionTo
+将 arrived 分支从「return o.Status != OrderStatusArrived」改为仅允许 in_transit 流转到 arrived，
+建议引入完整的状态转移表：
+  var orderTransitions = map[string]map[string]bool{
+      OrderStatusPending:   {OrderStatusInTransit: true, OrderStatusCancelled: true},
+      OrderStatusInTransit: {OrderStatusArrived: true, OrderStatusCancelled: true},
+      OrderStatusArrived:   {},
+      OrderStatusCancelled: {},
+  }
+  func (o *TransportOrder) CanTransitionTo(target string) bool {
+      return orderTransitions[o.Status][target]
+  }
+
+文件 2：internal/service/order_service.go 的 OrderService.UpdateOrderStatus
+在 in_transit 分支补齐实际发运时间：
+  case model.OrderStatusInTransit:
+      now := time.Now()
+      order.ActualDeparture = &now

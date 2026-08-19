@@ -57,20 +57,17 @@ func (o *TransportOrder) IsFinished() bool {
 	return o.Status == OrderStatusArrived || o.Status == OrderStatusCancelled
 }
 
+// orderTransitions 定义运输单的合法状态流转表。
+var orderTransitions = map[string]map[string]bool{
+	OrderStatusPending:   {OrderStatusInTransit: true, OrderStatusCancelled: true},
+	OrderStatusInTransit: {OrderStatusArrived: true, OrderStatusCancelled: true},
+	OrderStatusArrived:   {},
+	OrderStatusCancelled: {},
+}
+
 // CanTransitionTo 判断运输单是否允许流转到目标状态。
-// 缺陷：目标为 arrived 时未校验当前状态必须为 in_transit，
-// 导致 pending/cancelled 可直接流转为 arrived。
 func (o *TransportOrder) CanTransitionTo(target string) bool {
-	switch target {
-	case OrderStatusInTransit:
-		return o.Status == OrderStatusPending
-	case OrderStatusArrived:
-		return o.Status != OrderStatusArrived
-	case OrderStatusCancelled:
-		return !o.IsFinished()
-	default:
-		return false
-	}
+	return orderTransitions[o.Status][target]
 }
 
 // IsTemperatureOK 判断给定温度值是否处于允许区间内。
