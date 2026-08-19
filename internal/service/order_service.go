@@ -52,6 +52,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, in CreateOrderInput) (*m
 	if !route.IsActive() {
 		return nil, model.ErrRouteNotFound
 	}
+	if len(route.StationIDs) < 2 {
+		return nil, model.ErrRouteNeedTwoStations
+	}
 
 	vehicle, err := s.store.GetVehicle(in.VehicleID)
 	if err != nil {

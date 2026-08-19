@@ -1,0 +1,72 @@
+缺陷注入验收报告
+项目：coldchain（冷链物流温控监控系统）
+缺陷 ID：cold-slice-004
+
+================================================================
+缺陷详情
+================================================================
+
+1. 缺陷基础信息
+bug_id：【cold-slice-004】
+bug_category：【slice】
+
+2. 缺陷植入信息
+缺陷描述：internal/model/route.go 中 OriginStationID 与 DestinationStationID 移除了空站点列表保护，直接对空切片索引；internal/service/order_service.go 中 CreateOrder 在仅校验线路是否启用后便调用这两个访问器，未校验线路站点列表，从而在关联空站点线路创建运输单时触发 index out of range panic。
+
+具体错误代码写法（跨文件协同）：
+- 文件 A（internal/model/route.go）的 OriginStationID 直接执行 `return r.StationIDs[0]`，DestinationStationID 直接执行 `return r.StationIDs[len(r.StationIDs)-1]`，二者均未判断 `len(r.StationIDs) == 0`，空切片时越界。
+- 文件 B（internal/service/order_service.go）的 CreateOrder 通过 `s.store.GetRoute(in.RouteID)` 取得线路后，仅执行 `route.IsActive()` 校验，随后在构造订单时调用 `route.OriginStationID()` 与 `route.DestinationStationID()`，未校验 `len(route.StationIDs)`，将空站点线路的越界访问带入了业务执行路径。
+
+缺陷代码所在文件：【internal/model/route.go；internal/service/order_service.go】
+缺陷代码所在函数：【Route.OriginStationID / Route.DestinationStationID；OrderService.CreateOrder】
+
+3. gold_root_cause（标准根因）
+文件：【internal/model/route.go；internal/service/order_service.go】，符号：【Route.OriginStationID / Route.DestinationStationID；OrderService.CreateOrder】，失效机制：【route.go 的 OriginStationID 与 DestinationStationID 对空 StationIDs 直接取 StationIDs[0] 与 StationIDs[len(StationIDs)-1]，空切片时触发 index out of range panic；order_service.go 的 CreateOrder 在仅校验 route.IsActive() 后即调用这两个访问器，未校验线路站点数量，导致关联空站点线路创建运输单时 panic 沿 route.go -> order_service.go 的调用链被触发】
+
+4. Bugfix 题面（user_query）
+用户在使用冷链物流温控监控系统创建运输单时，选择了一条站点列表为空的线路（持久化数据中存在站点为空的启用线路），提交 POST /api/v1/orders 后服务返回 panic：runtime error: index out of range [0] with length 0。期望：创建运输单不应 panic，而应返回明确的业务错误（如线路至少需要两个站点），且正常线路的运输单创建不受影响。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链物流温控监控系统创建运输单时，选择了一条站点列表为空的线路，提交 POST /api/v1/orders 后服务返回 panic：runtime error: index out of range [0] with length 0。先别改代码，帮我定位一下这个问题的原因：为什么关联空站点线路会导致 index out of range？问题出在哪个文件、哪个函数里？触发链路是怎样的？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/service -count=1 -run '^TestBugSlice004_EmptyStationListIndexOutOfRange$' -v
+
+7. success_criteria
+未修复（有缺陷）：
+a) 创建运输单并关联空站点线路时，route.OriginStationID() 对空切片执行 StationIDs[0]，触发 panic: runtime error: index out of range [0] with length 0。
+b) 本缺陷为 slice 越界类（确定性 panic），非并发数据竞争，go test -race 不会报告 data race。
+c) go test 验证命令单次运行判定为 RED（红灯，缺陷仍存在）。
+
+修复后（无缺陷）：
+1) 回归行为：正常线路（站点数 >= 2）创建运输单仍成功返回订单；线路查询、车辆/传感器校验等原有功能不受影响。
+2) 缺陷修复验证：go test 验证命令单次运行判定为 GREEN（绿灯，缺陷已修复），关联空站点线路创建运输单不再 panic，而是返回 route requires at least two stations 业务错误。
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败。
+4) 静态检查：go vet ./... 无警告。
+5) 竞态检测：go test -race ./... 无数据竞争。
+
+================================================================
+验收测试
+================================================================
+
+验证用例已实现为 .go 测试文件：
+internal/service/order_service_bug_test.go（函数 TestBugSlice004_EmptyStationListIndexOutOfRange）
+
+测试判定规则：
+- 触发 panic -> RED（红灯，缺陷未修复）
+- 未 panic 但成功创建运输单 -> RED（红灯，缺陷未修复）
+- 未 panic 且返回业务错误 -> GREEN（绿灯，缺陷已修复）
+
+本机实际运行结果（缺陷未修复）：
+命令：go test ./internal/service -count=1 -run '^TestBugSlice004_EmptyStationListIndexOutOfRange$' -v
+判定：RED（红灯，缺陷未修复）
+退出码：1
+
+关键输出：
+=== RUN   TestBugSlice004_EmptyStationListIndexOutOfRange
+RED（红灯，缺陷未修复）：关联空站点线路创建运输单触发 panic： runtime error: index out of range [0] with length 0
+    order_service_bug_test.go:90: 缺陷触发：CreateOrder 对空站点线路发生 index out of range panic: runtime error: index out of range [0] with length 0
+--- FAIL: TestBugSlice004_EmptyStationListIndexOutOfRange (0.00s)
+FAIL
+FAIL    coldchain/internal/service      0.005s
+FAIL
