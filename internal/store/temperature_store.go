@@ -16,10 +16,6 @@ func (s *JSONStore) CreateTemperatureRecord(rec *model.TemperatureRecord) error 
 	if err != nil {
 		return err
 	}
-
-	// 缺陷：温度写路径在释放锁后，跨文件调用未加锁的传感器刷新逻辑，
-	// 与 UpdateSensorLastSeen 一样并发读写共享的 sensors map，触发数据竞争。
-	_ = s.UpdateSensorLastSeen(rec.SensorID, rec.RecordedAt)
 	return nil
 }
 
