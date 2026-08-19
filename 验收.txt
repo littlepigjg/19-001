@@ -1,0 +1,109 @@
+========================================================================
+冷链物流温控监控系统（coldchain）缺陷注入验收文件
+========================================================================
+
+缺陷 N：cold-concur-005　返回内部 map 元素指针致状态更新与查询共享竞争
+
+------------------------------------------------------------------------
+1. 缺陷基础信息
+------------------------------------------------------------------------
+bug_id：cold-concur-005
+bug_category：concurrency
+
+------------------------------------------------------------------------
+2. 缺陷植入信息
+------------------------------------------------------------------------
+【错误代码写法与跨文件协同】
+
+- 文件 A：internal/store/order_store.go 的 GetOrder 方法，原本在 RLock 保护下
+  读取内部 map 元素后返回副本（cp := *o; return &cp, nil）。植入后改为直接
+  返回内部 map 元素指针（return o, nil），使调用方拿到与 store 内部 map 共享
+  的同一块内存。
+
+- 文件 B：internal/service/order_service.go 的 UpdateOrderStatus 方法，
+  原本在修改 order.Status / order.UpdatedAt / order.ActualDeparture 后调用
+  s.store.UpdateOrder(order) 将完整对象持久化。植入后改为调用
+  s.store.UpdateOrderStatus(id, status)（仅写状态），使时间戳字段只能依赖
+  对共享指针的锁外写入，无法在锁内一并持久化。
+
+二者协同失效：文件 A 泄漏内部共享指针，文件 B 在锁外直接写共享指针字段，
+并发 GET 运输单经 handler 的 json 序列化读取同一指针字段时，与状态更新写入
+共享同一内存，触发数据竞争；且若仅修复文件 A（恢复副本），文件 B 会因未持久化
+完整对象而导致实际发运时间等字段丢失（字段不一致）。
+
+缺陷代码所在文件：internal/store/order_store.go；internal/service/order_service.go
+缺陷代码所在函数：GetOrder；UpdateOrderStatus
+
+------------------------------------------------------------------------
+3. gold_root_cause（标准根因）
+------------------------------------------------------------------------
+文件：internal/store/order_store.go；internal/service/order_service.go
+符号：(*JSONStore).GetOrder；(*OrderService).UpdateOrderStatus
+失效机制：文件 A 的 GetOrder 在释放 RLock 后直接返回内部 orders map 元素指针
+而非副本，使调用方持有 store 内部共享对象；文件 B 的 UpdateOrderStatus 在锁外
+直接写 order.Status / order.ActualDeparture / order.UpdatedAt 字段，并通过仅写
+状态的 store.UpdateOrderStatus 持久化。并发 GET 经 handler 对同一指针进行 json
+序列化读取时，两个 goroutine 对同一内存地址无同步读写，触发 data race；若仅
+修复文件 A 恢复副本，则文件 B 不再落盘时间戳字段，产生“状态已更新但发运/到达
+时间丢失”的字段不一致。修复需同时修改两个文件。
+
+------------------------------------------------------------------------
+4. Bugfix 题面（user_query）
+------------------------------------------------------------------------
+用户在使用冷链运输单服务时，发现并发请求会导致数据竞争与字段不一致。客户端同时发送查询运输单（GET /api/v1/orders/{id}）与更新运输单状态
+（PATCH /api/v1/orders/{id}/status）请求，使用 go test -race 检测时报告
+"WARNING: DATA RACE"；且并发下返回的运输单字段可能不一致（例如状态已更新但
+实际发运时间尚未写入或丢失）。期望并发 GET 与 PATCH 正常处理，不发生数据竞争，
+状态与时间戳字段始终正确持久化。请修复此问题。
+
+------------------------------------------------------------------------
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+------------------------------------------------------------------------
+用户在使用冷链运输单服务时，发现并发请求会导致数据竞争与字段不一致。客户端
+同时发送查询运输单（GET /api/v1/orders/{id}）与更新运输单状态
+（PATCH /api/v1/orders/{id}/status）请求，使用 go test -race 检测时报告
+"WARNING: DATA RACE"。先别改代码，帮我定位一下这个问题的原因：为什么并发
+GET 运输单 + PATCH 状态会导致数据竞争？问题出在哪个文件、哪个函数里？
+
+------------------------------------------------------------------------
+6. verify_cmds（完整可执行命令）
+------------------------------------------------------------------------
+go test ./internal/service -v -count=1 -run '^TestUpdateOrderStatusConcurrencyDefect$'
+
+------------------------------------------------------------------------
+实际运行结果（本机执行上述 verify_cmds）
+------------------------------------------------------------------------
+判定结果：RED（红灯）
+退出码：1
+
+关键输出：
+```
+=== RUN   TestUpdateOrderStatusConcurrencyDefect
+RED 红灯：GetOrder 返回内部 map 元素共享指针，缺陷存在
+--- FAIL: TestUpdateOrderStatusConcurrencyDefect (0.00s)
+FAIL
+FAIL    coldchain/internal/service      0.004s
+FAIL
+```
+
+------------------------------------------------------------------------
+7. success_criteria
+------------------------------------------------------------------------
+未修复（有缺陷）：
+- a) 并发执行“查询运输单（GET /api/v1/orders/{id}）”与“更新运输单状态
+  （PATCH /api/v1/orders/{id}/status）”时，GetOrder 返回内部 map 元素指针，
+  UpdateOrderStatus 在锁外写入 order.Status 等字段，与并发查询的 json 序列化
+  读取发生数据竞争。
+- b) 上述 verify_cmds 直接输出 "RED 红灯：GetOrder 返回内部 map 元素共享指针，
+  缺陷存在"（或时间戳未持久化的 RED），且退出码为 1。
+- c) 验证命令单次运行判定为 RED（红灯），缺陷仍存在。
+
+修复后（无缺陷）：
+- 1) 回归行为：正常创建运输单、查询运输单、更新运输单、状态流转均成功返回
+  预期结果，原有功能不受影响。
+- 2) 缺陷修复验证：上述 verify_cmds 直接输出 "GREEN 绿灯：GetOrder 返回独立
+  副本，状态与时间戳正确持久化，缺陷不存在"，且退出码为 0。
+- 3) 自动化测试：`go test -count=20 ./...` 连续执行 20 次全部通过，且
+  `go test ./...` 不出现新的失败。
+- 4) 静态检查：`go vet ./...` 无警告。
+- 5) 竞态检测：`go test -race ./...` 无数据竞争检测。

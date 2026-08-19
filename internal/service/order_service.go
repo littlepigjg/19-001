@@ -262,7 +262,7 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 
 	order.Status = status
 	order.UpdatedAt = time.Now()
-	if err := s.store.UpdateOrderStatus(id, status); err != nil {
+	if err := s.store.UpdateOrder(order); err != nil {
 		return nil, err
 	}
 	return order, nil
