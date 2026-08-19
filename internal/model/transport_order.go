@@ -58,14 +58,13 @@ func (o *TransportOrder) IsFinished() bool {
 }
 
 // CanTransitionTo 判断运输单是否允许流转到目标状态。
-// 缺陷：目标为 arrived 时未校验当前状态必须为 in_transit，
-// 导致 pending/cancelled 可直接流转为 arrived。
 func (o *TransportOrder) CanTransitionTo(target string) bool {
 	switch target {
 	case OrderStatusInTransit:
 		return o.Status == OrderStatusPending
 	case OrderStatusArrived:
-		return o.Status != OrderStatusArrived
+		// 只有运输中才能流转为已到达，pending/cancelled 不可直接跳到 arrived。
+		return o.Status == OrderStatusInTransit
 	case OrderStatusCancelled:
 		return !o.IsFinished()
 	default:
