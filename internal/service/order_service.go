@@ -122,12 +122,8 @@ func (s *OrderService) applyThreshold(order *model.TransportOrder, in CreateOrde
 }
 
 // GetOrder 查询运输单。
-func (s *OrderService) GetOrder(ctx context.Context, id string) (interface{}, error) {
-	order := s.store.FindOrder(id)
-	if order == nil {
-		return nil, model.ErrNotFound
-	}
-	return order, nil
+func (s *OrderService) GetOrder(ctx context.Context, id string) (*model.TransportOrder, error) {
+	return s.store.FindOrder(id)
 }
 
 // OrderFilter 为运输单列表查询的过滤条件。

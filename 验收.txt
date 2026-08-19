@@ -1,0 +1,49 @@
+缺陷详情
+
+缺陷 1：cold-nil-003 装了 nil 指针的接口与 nil 比较为假
+
+1. 缺陷基础信息
+bug_id：cold-nil-003
+bug_category：nil
+
+2. 缺陷植入信息
+store 层新增 FindOrder 方法，在运输单不存在时返回携带 nil 指针的接口（interface{} 内装的是 (*model.TransportOrder)(nil)），而不是返回错误；service 层 GetOrder 改用该接口返回值并依赖 `order == nil` 判空；handler 层 getOrder 同样依赖 `order == nil` 判空。由于接口内装着类型化的 nil 指针，`order == nil` 比较结果恒为 false，最终将"不存在"误判为"存在"，输出 200 与 data=null。
+缺陷代码所在文件：internal/store/order_store.go；internal/service/order_service.go；internal/handler/order_handler.go
+缺陷代码所在函数：JSONStore.FindOrder；OrderService.GetOrder；Router.getOrder
+
+3. gold_root_cause（标准根因）
+文件：internal/store/order_store.go；internal/service/order_service.go；internal/handler/order_handler.go
+符号：JSONStore.FindOrder；OrderService.GetOrder；Router.getOrder
+失效机制：JSONStore.FindOrder 在订单不存在时返回携带 (*model.TransportOrder)(nil) 的 interface{} 而非错误；OrderService.GetOrder 以 `order == nil` 判空，但接口持有类型化 nil 指针时该比较为 false，遂将 nil 指针作为有效结果返回；Router.getOrder 再次以 `order == nil` 判空同样失败，最终调用 writeOK 输出 HTTP 200 且 data=null，误判查询成功。
+
+4. Bugfix 题面（user_query）
+用户查询一个不存在的运输单（GET /api/v1/orders/不存在的id）时，接口返回 HTTP 200，响应体为 {"code":0,"message":"ok","data":null}，把"资源不存在"误判为"查询成功"。期望查询不存在的运输单时返回 HTTP 404 / code=40400 的"资源不存在"错误，且 data 不应为 null。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户查询一个不存在的运输单（GET /api/v1/orders/不存在的id）时，接口返回 HTTP 200，响应体为 {"code":0,"message":"ok","data":null}，把"资源不存在"误判为"查询成功"。先别改代码，帮我定位一下这个问题的原因：为什么查询不存在的运输单会返回成功而不是 404？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+go test ./internal/handler -count=1 -run '^TestBugNil003_GetOrderNotFound$'
+
+验证用例实现文件：internal/handler/order_handler_test.go
+本机实际运行结果（缺陷未修复状态）：
+- 命令：go test ./internal/handler -count=1 -run '^TestBugNil003_GetOrderNotFound$' -v
+- 判定：RED（红灯，缺陷未修复）
+- 退出码：1
+- 关键输出：
+  HTTP 状态码=200, 业务码=0, message="ok", data=<nil>
+  RED（红灯，缺陷未修复）：查询不存在的运输单被误判为成功，data 为 null
+  order_handler_test.go:42: 期望 HTTP 404 / code=40400，实际 HTTP 200 / code=0，data=<nil>
+  --- FAIL: TestBugNil003_GetOrderNotFound (0.00s)
+
+7. success_criteria
+未修复（有缺陷）：
+a) 执行 GET /api/v1/orders/{不存在的id} 时，接口返回 HTTP 200，body 为 {"code":0,"message":"ok","data":null}，误判查询成功；
+b) go test ./internal/handler -count=1 -run '^TestBugNil003_GetOrderNotFound$' 单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+
+修复后（无缺陷）：
+1) 回归行为：查询存在的运输单（GET /api/v1/orders/{存在的id}）仍正常返回 HTTP 200 与完整运输单数据，创建/更新/删除运输单等原有功能不受影响；
+2) 缺陷修复验证：go test ./internal/handler -count=1 -run '^TestBugNil003_GetOrderNotFound$' 单次运行判定为 GREEN（绿灯，缺陷已修复），查询不存在运输单返回 HTTP 404 / code=40400；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。
