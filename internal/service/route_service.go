@@ -47,9 +47,19 @@ func (s *RouteService) CreateRoute(ctx context.Context, in CreateRouteInput) (*m
 		return nil, err
 	}
 
-	// 校验线路中的站点均存在。
+	// 校验线路中的站点均存在且启用，并排除重复站点。
+	seen := make(map[string]bool, len(route.StationIDs))
 	for _, sid := range route.StationIDs {
-		if _, err := s.store.GetStation(sid); err != nil {
+		if seen[sid] {
+			return nil, model.ErrStationNotFound
+		}
+		seen[sid] = true
+
+		st, _ := s.store.GetStation(sid)
+		if st.Code == "" {
+			return nil, model.ErrStationNotFound
+		}
+		if !st.IsActive() {
 			return nil, model.ErrStationNotFound
 		}
 	}
