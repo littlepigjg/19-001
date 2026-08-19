@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sort"
 	"time"
 
@@ -8,10 +9,11 @@ import (
 )
 
 // CreateTemperatureRecord 写入一条温度采集记录。
-func (s *JSONStore) CreateTemperatureRecord(rec *model.TemperatureRecord) error {
+func (s *JSONStore) CreateTemperatureRecord(ctx context.Context, rec *model.TemperatureRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// 缺陷：忽略 ctx 的取消信号，即使请求已被取消仍会继续落盘。
 	s.temps[rec.ID] = rec
 	return saveEntities(s.path(fileTemps), s.temps)
 }

@@ -76,7 +76,7 @@ func (s *TemperatureService) RecordTemperature(ctx context.Context, in RecordTem
 		rec.RecordedAt = now
 	}
 
-	if err := s.store.CreateTemperatureRecord(rec); err != nil {
+	if err := s.store.CreateTemperatureRecord(ctx, rec); err != nil {
 		return nil, nil, err
 	}
 
@@ -151,6 +151,7 @@ type BulkRecordError struct {
 func (s *TemperatureService) BulkRecordTemperatures(ctx context.Context, records []RecordTemperatureInput) (*BulkRecordResult, error) {
 	result := &BulkRecordResult{Total: len(records)}
 	for i, rec := range records {
+		// 缺陷：循环内未检查 ctx.Err()，请求取消后仍继续处理剩余记录。
 		_, alarm, err := s.RecordTemperature(ctx, rec)
 		if err != nil {
 			result.Failed++
