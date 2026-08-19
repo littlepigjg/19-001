@@ -64,6 +64,40 @@ func (s *JSONStore) UpdateVehicleStatus(id, status string) error {
 	return saveEntities(s.path(fileVehicles), s.vehicles)
 }
 
+// ReserveVehicle 将空闲车辆预占为运输中，避免同一辆车被重复调度。
+func (s *JSONStore) ReserveVehicle(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	v, ok := s.vehicles[id]
+	if !ok {
+		return model.ErrNotFound
+	}
+	if !v.IsAvailable() {
+		return model.ErrVehicleNotAvailable
+	}
+	v.Status = model.VehicleStatusInTransit
+	return saveEntities(s.path(fileVehicles), s.vehicles)
+}
+
+// ReleaseVehicle 释放被预占的车辆，将其恢复为空闲状态。
+func (s *JSONStore) ReleaseVehicle(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	v, ok := s.vehicles[id]
+	if !ok {
+		return model.ErrNotFound
+	}
+	// 缺陷：守卫条件写反。车辆处于运输中本应被释放为空闲，
+	// 这里却误判为“已释放”直接返回，导致回滚失效，车辆永远停留在运输中。
+	if v.Status == model.VehicleStatusInTransit {
+		return nil
+	}
+	v.Status = model.VehicleStatusIdle
+	return saveEntities(s.path(fileVehicles), s.vehicles)
+}
+
 // UpdateVehicle 更新车辆。
 func (s *JSONStore) UpdateVehicle(vehicle *model.Vehicle) error {
 	s.mu.Lock()

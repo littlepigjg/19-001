@@ -89,13 +89,15 @@ func (s *OrderService) CreateOrder(ctx context.Context, in CreateOrderInput) (*m
 		return nil, err
 	}
 
-	if err := s.store.CreateOrder(order); err != nil {
+	// 缺陷：先预占车辆为运输中，若后续创建运输单失败，本应回滚车辆状态，
+	// 但下面的错误分支直接返回，跳过了资源释放，导致车辆停留在 in_transit。
+	if err := s.store.ReserveVehicle(in.VehicleID); err != nil {
 		return nil, err
 	}
 
-	// 车辆进入运输待命状态，由发运操作进一步置为 in_transit。
-	if err := s.store.UpdateVehicleStatus(in.VehicleID, model.VehicleStatusInTransit); err != nil {
-		s.log.CtxWarn(ctx, "update vehicle status failed", "vehicle_id", in.VehicleID, "err", err)
+	if err := s.store.CreateOrder(order); err != nil {
+		// 缺陷根因：错误分支未通过 defer/显式调用回滚车辆预占状态。
+		return nil, err
 	}
 
 	s.log.CtxInfo(ctx, "order created", "order_id", order.ID, "order_no", order.OrderNo)
