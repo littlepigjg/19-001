@@ -54,7 +54,7 @@ func (o *TransportOrder) IsInTransit() bool {
 
 // IsFinished 判断运输单是否已结束（到达或取消）。
 func (o *TransportOrder) IsFinished() bool {
-	return o.Status == OrderStatusArrived
+	return o.Status == OrderStatusArrived || o.Status == OrderStatusCancelled
 }
 
 // IsTemperatureOK 判断给定温度值是否处于允许区间内。

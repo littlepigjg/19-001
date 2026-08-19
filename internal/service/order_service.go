@@ -238,13 +238,15 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 
 	switch status {
 	case model.OrderStatusInTransit:
-		if order.Status == model.OrderStatusCancelled {
+		// 仅允许 pending -> in_transit。
+		if order.Status != model.OrderStatusPending {
 			return nil, model.ErrInvalidStateTransition
 		}
 		now := time.Now()
 		order.ActualDeparture = &now
 	case model.OrderStatusArrived:
-		if order.Status == model.OrderStatusCancelled {
+		// 仅允许 in_transit -> arrived。
+		if order.Status != model.OrderStatusInTransit {
 			return nil, model.ErrInvalidStateTransition
 		}
 		now := time.Now()
@@ -252,6 +254,7 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 		// 到达后释放车辆。
 		_ = s.store.UpdateVehicleStatus(order.VehicleID, model.VehicleStatusIdle)
 	case model.OrderStatusCancelled:
+		// 仅允许未结束单 -> cancelled，已结束（arrived/cancelled）不可再取消。
 		if order.IsFinished() {
 			return nil, model.ErrInvalidStateTransition
 		}
