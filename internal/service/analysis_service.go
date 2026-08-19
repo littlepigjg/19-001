@@ -38,6 +38,8 @@ type TemperatureAnalysis struct {
 	ExcursionCount int64            `json:"excursion_count"`
 	MaxDeviation   float64          `json:"max_deviation"`
 	Events         []ExcursionEvent `json:"events"`
+	// TransitDurationSeconds 为实际发运到实际到达之间的运输时长（秒）。
+	TransitDurationSeconds float64 `json:"transit_duration_seconds"`
 }
 
 // AnalyzeTemperature 分析指定运输单的温度记录，聚合连续越界事件。
@@ -104,6 +106,10 @@ func (s *AnalysisService) AnalyzeTemperature(ctx context.Context, orderID string
 		analysis.Events[i].DurationSeconds = analysis.Events[i].EndTime.Sub(analysis.Events[i].StartTime).Seconds()
 	}
 	analysis.ExcursionCount = int64(len(analysis.Events))
+
+	// 缺陷注入点：未校验 nil 直接解引用实际发运/到达时间计算运输时长。
+	analysis.TransitDurationSeconds = order.ActualArrival.Sub(*order.ActualDeparture).Seconds()
+
 	return analysis, nil
 }
 

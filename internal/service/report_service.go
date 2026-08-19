@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"coldchain/internal/model"
 	"coldchain/internal/store"
@@ -28,6 +29,12 @@ type OrderTimeline struct {
 	Sensor  *model.Sensor              `json:"sensor"`
 	Records []*model.TemperatureRecord `json:"records"`
 	Alarms  []*model.Alarm             `json:"alarms"`
+	// ActualDeparture 为实际发运时间的字符串表示。
+	ActualDeparture string `json:"actual_departure,omitempty"`
+	// ActualArrival 为实际到达时间的字符串表示。
+	ActualArrival string `json:"actual_arrival,omitempty"`
+	// Analysis 为温度越界分析结果。
+	Analysis *TemperatureAnalysis `json:"analysis"`
 }
 
 // OrderTimeline 聚合查询某运输单及其关联的线路、车辆、温度与告警。
@@ -38,6 +45,14 @@ func (s *ReportService) OrderTimeline(ctx context.Context, orderID string) (*Ord
 	}
 
 	timeline := &OrderTimeline{Order: order}
+
+	// 跨文件协同：委托分析服务计算温度越界分析。
+	// AnalyzeTemperature 内部会直接解引用 order 的实际发运/到达时间（未校验 nil）。
+	analysis, err := NewAnalysisService(s.store).AnalyzeTemperature(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	timeline.Analysis = analysis
 
 	if route, err := s.store.GetRoute(order.RouteID); err == nil {
 		timeline.Route = route
@@ -60,6 +75,10 @@ func (s *ReportService) OrderTimeline(ctx context.Context, orderID string) (*Ord
 		return nil, err
 	}
 	timeline.Alarms = alarms
+
+	// 缺陷注入点：未校验 nil 直接解引用实际发运/到达时间并格式化。
+	timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
+	timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
 
 	return timeline, nil
 }
