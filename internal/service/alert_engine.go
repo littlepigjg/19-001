@@ -63,9 +63,6 @@ func (e *AlertEngine) run(ctx context.Context) {
 		case <-ctx.Done():
 			e.log.Info("alert engine context cancelled")
 			return
-		case <-e.stopCh:
-			e.log.Info("alert engine stop signal received")
-			return
 		case <-ticker.C:
 			e.scan(ctx)
 		}
