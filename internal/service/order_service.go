@@ -218,13 +218,15 @@ func (s *OrderService) UpdateOrder(ctx context.Context, id string, in UpdateOrde
 	if !in.PlannedArrival.IsZero() {
 		order.PlannedArrival = in.PlannedArrival
 	}
-	if order.MinTemp > order.MaxTemp {
-		return nil, model.ErrTemperatureOutOfRange
-	}
 	order.UpdatedAt = time.Now()
 
 	if err := s.store.UpdateOrder(order); err != nil {
 		return nil, err
+	}
+
+	// 缺陷注入：温度区间校验被移到落盘之后，非法数据已被持久化。
+	if order.MinTemp > order.MaxTemp {
+		return nil, model.ErrTemperatureOutOfRange
 	}
 	return order, nil
 }
