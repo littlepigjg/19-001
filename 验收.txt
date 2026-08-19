@@ -1,0 +1,132 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：【alert-wg-001】
+bug_category：【concurrency】
+
+2. 缺陷植入信息
+【告警引擎的优雅关闭依赖两条跨文件协同的退出通道：文件 A（alert_engine.go）的 run 协程通过 select 等待退出信号，文件 B（main.go）负责启动引擎并在收到 SIGTERM 时触发关闭。植入缺陷时，文件 A 的 run 协程 select 分支中删除了 `case <-e.stopCh`，使 Stop() 关闭 stopCh 后协程无法退出；文件 B 用 context.Background() 启动引擎，且收到 SIGTERM 后仅调用 Stop() 而不取消 context，使 run 协程的 ctx.Done() 分支也永不触发。两文件协同导致 run 协程永远无法返回，defer wg.Done() 永不执行，WaitGroup 计数无法归零，Stop() 中 wg.Wait() 永久阻塞。】
+缺陷代码所在文件：【internal/service/alert_engine.go；cmd/server/main.go】
+缺陷代码所在函数：【alert_engine.go 的 run（以及受影响的 Start/Stop）；main.go 的 main】
+
+3. gold_root_cause（标准根因）
+文件：【internal/service/alert_engine.go】；【cmd/server/main.go】，符号：【run】；【main】，失效机制：【文件 A 的 run 协程 select 中缺少 `case <-e.stopCh` 分支，导致 Stop() 关闭 stopCh 后协程无法通过该通道退出；文件 B 的 main 使用 context.Background() 启动引擎，并在收到 SIGTERM 后仅调用 Stop() 而未取消 context，导致 run 协程的 ctx.Done() 分支也永不触发。两文件协同使 run 协程永远无法返回，defer wg.Done() 永不执行，WaitGroup 计数无法归零，Stop() 中的 wg.Wait() 永久阻塞，进程优雅关闭 hang】
+
+4. Bugfix 题面（user_query）
+【用户运行冷链物流温控监控系统，启动服务后发送 SIGTERM 触发优雅关闭时，进程卡住无法退出（一直 hang），后台告警扫描引擎的 goroutine 未被等待。期望发送 SIGTERM 后服务能正常优雅关闭，进程在数秒内退出，不出现挂起。请修复此问题。】
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+【用户运行冷链物流温控监控系统，启动服务后发送 SIGTERM 触发优雅关闭时，进程卡住无法退出。先别改代码，帮我定位一下这个问题的原因：为什么发送 SIGTERM 后进程会 hang？问题出在哪个文件、哪个函数里？告警引擎的 WaitGroup 为什么无法归零？】
+
+6. verify_cmds（完整可执行命令）
+bash
+#!/bin/bash
+set -e
+
+# ============================================
+# 缺陷验证脚本：告警引擎 WaitGroup 关闭阻塞
+# 判定：缺陷存在（未修复）→ RED；缺陷已修复 → GREEN
+# ============================================
+
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT_DIR"
+
+SERVER_BIN="./server"
+PORT=18080
+DATA_DIR=".verify_data"
+LOG_FILE=".verify_server.log"
+SHUTDOWN_WAIT_SEC=5
+
+SERVER_PID=""
+
+cleanup() {
+    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill -9 "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    rm -f "$SERVER_BIN" "$LOG_FILE"
+    rm -rf "$DATA_DIR"
+}
+trap cleanup EXIT
+
+echo "==> 环境准备"
+rm -rf "$DATA_DIR"
+mkdir -p "$DATA_DIR"
+
+echo "==> 编译 go build -o server ./cmd/server"
+go build -o "$SERVER_BIN" ./cmd/server
+
+echo "==> 静态检查 go vet ./..."
+go vet ./...
+
+echo "==> 回归检查 go test -race ./..."
+go test -race ./...
+
+echo "==> 启动服务 (port=${PORT})"
+SERVER_PORT="$PORT" DATA_DIR="$DATA_DIR" "$SERVER_BIN" -seed >"$LOG_FILE" 2>&1 &
+SERVER_PID=$!
+
+echo "==> 等待健康检查通过"
+HEALTHY=0
+for i in $(seq 1 30); do
+    if curl -s "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+        HEALTHY=1
+        echo "服务已就绪"
+        break
+    fi
+    sleep 1
+done
+
+if [ "$HEALTHY" != "1" ]; then
+    echo "RESULT: FAIL (服务未能就绪，健康检查超时)"
+    exit 2
+fi
+
+echo "==> 发送 SIGTERM 触发优雅关闭"
+kill -TERM "$SERVER_PID"
+
+EXITED=0
+for i in $(seq 1 "$SHUTDOWN_WAIT_SEC"); do
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+        EXITED=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$EXITED" == "1" ]; then
+    echo "RESULT: GREEN (进程在 ${SHUTDOWN_WAIT_SEC}s 内正常退出，缺陷已修复)"
+    exit 0
+else
+    echo "RESULT: RED (进程在 ${SHUTDOWN_WAIT_SEC}s 内未退出，优雅关闭阻塞，缺陷存在)"
+    kill -9 "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+    exit 1
+fi
+
+（上述 verify_cmds 内容已保存为项目根目录下的独立文件 verify.sh）
+
+7. success_criteria
+未修复（有缺陷）：
+a) 启动服务并等待健康检查通过后，发送 SIGTERM 触发优雅关闭，进程在 5s 内不退出，出现优雅关闭阻塞（hang），后台告警扫描引擎 goroutine 未被等待；
+b) 验证脚本 verify.sh 单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1；
+c) 本缺陷为生命周期/阻塞类缺陷，关闭阻塞通过进程存活检测确定性复现（`go test -race` 无数据竞争，但 go vet 与 go build 均通过）。
+
+修复后（无缺陷）：
+1) 回归行为：服务正常启动，健康检查 /health 返回 200，原有正常功能（查询站点、创建运输单等）均成功返回预期结果；
+2) 缺陷修复验证：验证脚本 verify.sh 单次运行判定为 GREEN（绿灯，缺陷已修复），发送 SIGTERM 后进程在 5s 内正常退出，退出码为 0，不再 hang；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次，全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。
+
+========== 本机实际运行结果 ==========
+运行命令：bash verify.sh
+判定结果：RED（红灯，缺陷存在）
+退出码：1
+关键输出摘要：
+  - 编译：go build -o server ./cmd/server 通过
+  - 静态检查：go vet ./... 通过（无警告输出）
+  - 回归检查：go test -race ./... 全部包 [no test files] 通过
+  - 启动：服务已就绪（健康检查 /health 返回 200）
+  - 触发：发送 SIGTERM
+  - 判定输出：RESULT: RED (进程在 5s 内未退出，优雅关闭阻塞，缺陷存在)

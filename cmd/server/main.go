@@ -58,8 +58,10 @@ func main() {
 		IdleTimeout:  cfg.Server.IdleTimeout,
 	}
 
-	// 启动后台告警扫描引擎，使用一个不会被取消的上下文。
-	svcs.Engine.Start(context.Background())
+	// 启动后台告警扫描引擎，使用一个可取消的上下文。
+	engineCtx, cancelEngine := context.WithCancel(context.Background())
+	defer cancelEngine()
+	svcs.Engine.Start(engineCtx)
 
 	// 监听系统关闭信号。
 	quit := make(chan os.Signal, 1)
@@ -69,7 +71,8 @@ func main() {
 		<-quit
 		logger.Info("shutdown signal received")
 
-		// 优雅关闭：先停止告警引擎并等待其退出。
+		// 优雅关闭：先取消引擎上下文并停止告警引擎，等待其退出。
+		cancelEngine()
 		svcs.Engine.Stop()
 
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
