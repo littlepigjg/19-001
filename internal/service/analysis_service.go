@@ -8,6 +8,7 @@ import (
 	"coldchain/internal/model"
 	"coldchain/internal/store"
 	"coldchain/pkg/logger"
+	"coldchain/pkg/util"
 )
 
 // AnalysisService 提供面向温控数据的深度分析能力。
@@ -104,6 +105,13 @@ func (s *AnalysisService) AnalyzeTemperature(ctx context.Context, orderID string
 		analysis.Events[i].DurationSeconds = analysis.Events[i].EndTime.Sub(analysis.Events[i].StartTime).Seconds()
 	}
 	analysis.ExcursionCount = int64(len(analysis.Events))
+
+	// 将越界事件按时间倒序返回（最新在前）。
+	// 容量估算错误：反转后又按温度记录条数 len(records) 截取结果切片，
+	// 实际越界事件数通常更少，导致切片越界。
+	analysis.Events = util.Reverse(analysis.Events)
+	analysis.Events = analysis.Events[:len(records)]
+
 	return analysis, nil
 }
 
