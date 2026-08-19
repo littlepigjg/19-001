@@ -1,0 +1,151 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：cold-concur-004
+bug_category：concurrency
+
+2. 缺陷植入信息
+传感器状态刷新逻辑未加读写锁，并在温度写路径中被跨文件锁外调用，二者协同导致并发上报温度记录时对共享 sensors map 及其中的 *model.Sensor 字段产生数据竞争。具体地：sensor_store.go 的 UpdateSensorLastSeen 去掉了 s.mu.Lock()/Unlock()，直接对共享 s.sensors map 及其中传感器指针的 LastSeenAt、Status 字段进行读写；temperature_store.go 的 CreateTemperatureRecord 在写入温度记录并释放 s.mu 后，跨文件调用该未加锁的 UpdateSensorLastSeen 刷新传感器状态。并发调用 POST /api/v1/temperature-records 时，多个 goroutine 同时写同一传感器状态，触发 data race。
+缺陷代码所在文件：internal/store/temperature_store.go；internal/store/sensor_store.go
+缺陷代码所在函数：CreateTemperatureRecord；UpdateSensorLastSeen
+
+3. gold_root_cause（标准根因）
+文件：internal/store/sensor_store.go；internal/store/temperature_store.go，符号：UpdateSensorLastSeen；CreateTemperatureRecord，失效机制：sensor_store.go 的 UpdateSensorLastSeen 未加 s.mu 读写锁，直接并发读写共享的 sensors map 及其中 *model.Sensor 的 LastSeenAt、Status 字段；temperature_store.go 的 CreateTemperatureRecord 在写完 s.temps 并释放 s.mu 后，跨文件调用该未加锁的 UpdateSensorLastSeen 刷新传感器状态。并发调用 POST /api/v1/temperature-records 时，多个 goroutine 同时刷新同一传感器的状态并遍历/落盘 sensors map，触发数据竞争（go build -race 运行服务后日志出现 "WARNING: DATA RACE"）。
+
+4. Bugfix 题面（user_query）
+用户在使用冷链物流温控监控系统时，发现并发上报温度记录会导致服务出现数据竞争。客户端同时发送多个 POST /api/v1/temperature-records 请求上报同一传感器的温度，使用 go build -race 编译并以 -race 启动服务后，日志出现 "WARNING: DATA RACE"，指向 internal/store/sensor_store.go 的 UpdateSensorLastSeen 与 internal/store/temperature_store.go 的 CreateTemperatureRecord。期望并发上报温度记录时正常处理，不产生数据竞争。请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户在使用冷链物流温控监控系统时，发现并发上报温度记录会导致服务出现数据竞争。使用 go build -race 编译服务并以 -race 启动，客户端同时发送多个 POST /api/v1/temperature-records 请求后，日志出现 "WARNING: DATA RACE"。先别改代码，帮我定位一下这个问题的原因：为什么并发上报温度记录会产生数据竞争？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+bash
+#!/bin/bash
+set -e
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+PORT=18089
+BASE="http://127.0.0.1:${PORT}"
+RACE_BIN="${ROOT}/server_race"
+SERVER_LOG=""
+DATA_DIR=""
+SERVER_PID=""
+
+cleanup() {
+  if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill -TERM "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  [ -n "$SERVER_LOG" ] && rm -f "$SERVER_LOG"
+  [ -n "$DATA_DIR" ] && rm -rf "$DATA_DIR"
+  rm -f "$RACE_BIN"
+}
+trap cleanup EXIT
+
+echo "==> 环境准备"
+go version
+
+echo "==> 1. 编译 go build ./..."
+go build ./...
+
+echo "==> 2. 编译服务 go build -o server ./cmd/server"
+go build -o server ./cmd/server
+
+echo "==> 3. 静态检查 go vet ./..."
+go vet ./...
+
+echo "==> 4. 回归测试 go test -race ./..."
+go test -race ./...
+
+echo "==> 5. 单次验证测试（编译带 race 的服务 -> 启动 -> 并发触发 -> 检查 -> 清理）"
+DATA_DIR=$(mktemp -d /tmp/coldchain-race-data.XXXXXX)
+SERVER_LOG=$(mktemp /tmp/coldchain-race-log.XXXXXX)
+go build -race -o "$RACE_BIN" ./cmd/server
+
+DATA_DIR="$DATA_DIR" SERVER_PORT="$PORT" LOG_LEVEL=error LOG_OUTPUT=stderr GORACE=halt_on_error=1 "$RACE_BIN" -seed >"$SERVER_LOG" 2>&1 &
+SERVER_PID=$!
+
+ready=0
+for _ in $(seq 1 50); do
+  if curl -sf "$BASE/health" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "$ready" -ne 1 ]; then
+  echo "服务启动失败，日志如下："
+  cat "$SERVER_LOG" || true
+  exit 1
+fi
+
+ORDER_BODY='{"order_no":"ORD-VERIFY-1","route_id":"rt_0001","vehicle_id":"vh_0001","sensor_id":"sen_0001","driver_name":"verify","driver_phone":"13800000000","goods_name":"疫苗","goods_type":"vaccine"}'
+CREATE_RESP=$(curl -s -X POST "$BASE/api/v1/orders" -H 'Content-Type: application/json' -d "$ORDER_BODY")
+ORDER_ID=$(printf '%s' "$CREATE_RESP" | grep -o '"id":"ord_[a-f0-9]*"' | head -n1 | cut -d'"' -f4)
+
+if [ -z "$ORDER_ID" ]; then
+  echo "创建运输单失败：$CREATE_RESP"
+  exit 1
+fi
+
+curl -s -X PATCH "$BASE/api/v1/orders/${ORDER_ID}/status" -H 'Content-Type: application/json' -d '{"status":"in_transit"}' >/dev/null
+
+TEMP_BODY=$(printf '{"order_id":"%s","sensor_id":"sen_0001","temperature":5.5,"humidity":60,"recorded_at":"2026-08-18T10:00:00+08:00"}' "$ORDER_ID")
+
+set +e
+pids=()
+for _ in $(seq 1 60); do
+  curl -s -X POST "$BASE/api/v1/temperature-records" -H 'Content-Type: application/json' -d "$TEMP_BODY" >/dev/null 2>&1 &
+  pids+=("$!")
+done
+for p in "${pids[@]}"; do
+  wait "$p" 2>/dev/null || true
+done
+set -e
+
+if kill -0 "$SERVER_PID" 2>/dev/null; then
+  kill -TERM "$SERVER_PID" 2>/dev/null || true
+fi
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+
+if grep -q "DATA RACE" "$SERVER_LOG"; then
+  echo ""
+  echo "=================================================="
+  echo "验证结果：RED（缺陷仍存在，检测到数据竞争）"
+  echo "=================================================="
+  grep -n "WARNING: DATA RACE" "$SERVER_LOG" | head -n 3 || true
+  exit 1
+else
+  echo ""
+  echo "=================================================="
+  echo "验证结果：GREEN（未检测到数据竞争，缺陷已修复）"
+  echo "=================================================="
+  exit 0
+fi
+实际运行结果：
+- 判定：RED（缺陷仍存在，检测到数据竞争）
+- 退出码：1
+- 关键输出：
+  ==> 4. 回归测试 go test -race ./...
+  ?       coldchain/internal/store        [no test files]
+  ...
+  ==================================================
+  验证结果：RED（缺陷仍存在，检测到数据竞争）
+  ==================================================
+  2:WARNING: DATA RACE
+
+7. success_criteria
+未修复（有缺陷）：
+  a) 并发调用 POST /api/v1/temperature-records 上报同一传感器温度时，带 -race 运行的服务检测到数据竞争，日志输出 "WARNING: DATA RACE"，竞争点位于 internal/store/sensor_store.go 的 UpdateSensorLastSeen 与 internal/store/temperature_store.go 的 CreateTemperatureRecord 对共享 sensors map 及其 *model.Sensor 字段的并发读写；
+  b) 通过 verify.sh 以 go build -race 编译并启动服务、并发触发 POST /api/v1/temperature-records 后，Go 竞态检测器检测到数据竞争（本项目当前无 *_test.go 文件，故数据竞争由 verify.sh 的带 -race 运行路径检出）；
+  c) 验证脚本单次运行判定为 RED（红灯，缺陷仍存在），退出码为 1。
+
+修复后（无缺陷）：
+  1) 回归行为：原有的正常创建运输单、查询运输单、上报温度记录、查询温度记录、生成越界告警等操作均成功返回预期结果，进程正常存活；
+  2) 缺陷修复验证：验证脚本单次运行判定为 GREEN（绿灯，缺陷已修复），并发调用 POST /api/v1/temperature-records 不再产生 "WARNING: DATA RACE"，进程正常存活；
+  3) 自动化测试：go test -count=20 ./... 连续执行 20 次全部通过，且 go test ./... 不出现新的失败；
+  4) 静态检查：go vet ./... 无警告；
+  5) 竞态检测：go test -race ./... 无数据竞争检测（带 -race 运行并发上报也不再检出数据竞争）。
