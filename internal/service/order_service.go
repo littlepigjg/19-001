@@ -236,25 +236,19 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, id, status string)
 		return nil, model.ErrNotFound
 	}
 
+	if !order.CanTransitionTo(status) {
+		return nil, model.ErrInvalidStateTransition
+	}
+
 	switch status {
 	case model.OrderStatusInTransit:
-		if order.Status != model.OrderStatusPending {
-			return nil, model.ErrInvalidStateTransition
-		}
-		now := time.Now()
-		order.ActualDeparture = &now
+		// 缺陷：未设置实际发运时间 ActualDeparture。
 	case model.OrderStatusArrived:
-		if order.Status != model.OrderStatusInTransit {
-			return nil, model.ErrInvalidStateTransition
-		}
 		now := time.Now()
 		order.ActualArrival = &now
 		// 到达后释放车辆。
 		_ = s.store.UpdateVehicleStatus(order.VehicleID, model.VehicleStatusIdle)
 	case model.OrderStatusCancelled:
-		if order.IsFinished() {
-			return nil, model.ErrInvalidStateTransition
-		}
 		_ = s.store.UpdateVehicleStatus(order.VehicleID, model.VehicleStatusIdle)
 	default:
 		return nil, model.ErrInvalidOrderStatus
