@@ -34,6 +34,8 @@ type JSONStore struct {
 
 	orders     map[string]*model.TransportOrder
 	temps      map[string]*model.TemperatureRecord
+	// orderTempCache 缓存每个运输单的温度记录切片，供统计查询复用。
+	orderTempCache map[string][]*model.TemperatureRecord
 	alarms     map[string]*model.Alarm
 	stations   map[string]*model.Station
 	routes     map[string]*model.Route
@@ -63,6 +65,7 @@ func (s *JSONStore) init() error {
 	if s.temps, err = loadEntities[model.TemperatureRecord](s.path(fileTemps)); err != nil {
 		return err
 	}
+	s.orderTempCache = make(map[string][]*model.TemperatureRecord)
 	if s.alarms, err = loadEntities[model.Alarm](s.path(fileAlarms)); err != nil {
 		return err
 	}

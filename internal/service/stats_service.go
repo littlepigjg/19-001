@@ -74,6 +74,14 @@ func (s *StatsService) TemperatureStats(ctx context.Context, orderID string) (*T
 		return &TemperatureStats{OrderID: orderID}, nil
 	}
 
+	// 收集越界记录：错误地复用 records 的底层数组，append 会覆盖原始记录。
+	outOfRange := records[:0]
+	for _, r := range records {
+		if !order.IsTemperatureOK(r.Temperature) {
+			outOfRange = append(outOfRange, r)
+		}
+	}
+
 	stats := &TemperatureStats{OrderID: orderID, Count: int64(len(records))}
 	stats.Min = records[0].Temperature
 	stats.Max = records[0].Temperature
@@ -86,11 +94,9 @@ func (s *StatsService) TemperatureStats(ctx context.Context, orderID string) (*T
 			stats.Max = r.Temperature
 		}
 		sum += r.Temperature
-		if !order.IsTemperatureOK(r.Temperature) {
-			stats.OutOfRangeCount++
-		}
 	}
 	stats.Avg = sum / float64(len(records))
+	stats.OutOfRangeCount = int64(len(outOfRange))
 	return stats, nil
 }
 

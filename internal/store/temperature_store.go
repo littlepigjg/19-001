@@ -47,7 +47,18 @@ func (s *JSONStore) ListTemperatureRecords() ([]*model.TemperatureRecord, error)
 // ListTemperatureRecordsByOrder 返回指定运输单的全部温度记录。
 func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.TemperatureRecord, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	if cached, ok := s.orderTempCache[orderID]; ok {
+		s.mu.RUnlock()
+		return cached, nil
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if cached, ok := s.orderTempCache[orderID]; ok {
+		return cached, nil
+	}
 
 	var result []*model.TemperatureRecord
 	for _, r := range s.temps {
@@ -58,6 +69,9 @@ func (s *JSONStore) ListTemperatureRecordsByOrder(orderID string) ([]*model.Temp
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].RecordedAt.After(result[j].RecordedAt)
 	})
+
+	// 缓存并直接返回切片：后续调用将共享同一底层数组。
+	s.orderTempCache[orderID] = result
 	return result, nil
 }
 
