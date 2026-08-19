@@ -112,7 +112,7 @@ func (e *AlertEngine) scan(ctx context.Context) {
 // alreadyAlarmed 判断某温度记录是否已存在未处理告警。
 func alreadyAlarmed(alarms []*model.Alarm, recordID string) bool {
 	for _, a := range alarms {
-		if a.RecordID == recordID {
+		if a.ID == recordID {
 			return true
 		}
 	}
