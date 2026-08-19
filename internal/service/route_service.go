@@ -55,8 +55,11 @@ func (s *RouteService) CreateRoute(ctx context.Context, in CreateRouteInput) (*m
 		}
 		seen[sid] = true
 
-		st, _ := s.store.GetStation(sid)
-		if st.Code == "" {
+		st, err := s.store.GetStation(sid)
+		if err != nil {
+			return nil, model.ErrStationNotFound
+		}
+		if st == nil || st.Code == "" {
 			return nil, model.ErrStationNotFound
 		}
 		if !st.IsActive() {

@@ -30,8 +30,7 @@ func (s *JSONStore) GetStation(id string) (*model.Station, error) {
 
 	st, ok := s.stations[id]
 	if !ok {
-		// 未命中时返回空站点但不返回错误，由调用方自行决定如何处理。
-		return nil, nil
+		return nil, model.ErrNotFound
 	}
 	cp := *st
 	return &cp, nil
