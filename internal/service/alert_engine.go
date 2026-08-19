@@ -60,6 +60,9 @@ func (e *AlertEngine) run(ctx context.Context) {
 
 	for {
 		select {
+		case <-e.stopCh:
+			e.log.Info("alert engine stopped")
+			return
 		case <-ctx.Done():
 			e.log.Info("alert engine context cancelled")
 			return
