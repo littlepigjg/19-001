@@ -76,9 +76,12 @@ func (s *ReportService) OrderTimeline(ctx context.Context, orderID string) (*Ord
 	}
 	timeline.Alarms = alarms
 
-	// 缺陷注入点：未校验 nil 直接解引用实际发运/到达时间并格式化。
-	timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
-	timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
+	if order.ActualDeparture != nil {
+		timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
+	}
+	if order.ActualArrival != nil {
+		timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
+	}
 
 	return timeline, nil
 }

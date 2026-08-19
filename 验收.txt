@@ -1,0 +1,52 @@
+缺陷详情
+
+1. 缺陷基础信息
+bug_id：cold-nil-002
+bug_category：nil
+
+2. 缺陷植入信息
+缺陷代码所在文件：internal/service/report_service.go；internal/service/analysis_service.go
+缺陷代码所在函数：report_service.go.OrderTimeline；analysis_service.go.AnalyzeTemperature
+
+缺陷描述：运输单模型 TransportOrder 的 ActualDeparture 与 ActualArrival 字段为 *time.Time 指针类型，未发运的运输单这两个字段均为 nil。OrderTimeline 在组装时间线时，未校验 nil 直接解引用这两个字段并调用 Format 格式化时间；同时 OrderTimeline 委托 AnalysisService.AnalyzeTemperature 计算温度越界分析，而 AnalyzeTemperature 内部也直接解引用这两个字段计算运输时长。两处均为跨文件协同的 nil 解引用：report_service.go 的 OrderTimeline 调用 analysis_service.go 的 AnalyzeTemperature，二者对同一份 order 的 nil 时间指针进行解引用，未发运运输单即触发 panic。
+
+具体错误代码写法：
+- internal/service/report_service.go 的 OrderTimeline 方法中：
+  timeline.ActualDeparture = order.ActualDeparture.Format(time.RFC3339)
+  timeline.ActualArrival = order.ActualArrival.Format(time.RFC3339)
+  并在方法开头委托分析服务：
+  analysis, err := NewAnalysisService(s.store).AnalyzeTemperature(ctx, orderID)
+- internal/service/analysis_service.go 的 AnalyzeTemperature 方法中：
+  analysis.TransitDurationSeconds = order.ActualArrival.Sub(*order.ActualDeparture).Seconds()
+
+3. gold_root_cause（标准根因）
+文件：【internal/service/report_service.go】；【internal/service/analysis_service.go】，符号：【ReportService.OrderTimeline】；【AnalysisService.AnalyzeTemperature】，失效机制：【report_service.go 的 OrderTimeline 在查询运输单时间线时，先委托 analysis_service.go 的 AnalyzeTemperature 计算温度分析，随后自身也组装实际发运/到达时间。两者均未校验 TransportOrder.ActualDeparture / ActualArrival（*time.Time）是否为 nil 就直接解引用：AnalyzeTemperature 执行 order.ActualArrival.Sub(*order.ActualDeparture)，OrderTimeline 执行 order.ActualDeparture.Format(time.RFC3339)。未发运运输单这两个指针为 nil，先由 AnalyzeTemperature 触发 "invalid memory address or nil pointer dereference" panic；即便修复该处，OrderTimeline 仍会再次触发同样的 nil 解引用 panic。缺陷根因与触发路径分布在两个文件，修复必须同时修改 report_service.go 与 analysis_service.go 两处。】
+
+4. Bugfix 题面（user_query）
+用户查询一张刚创建、尚未发运的运输单的完整时间线时（GET /api/v1/reports/orders/{id}/timeline），服务端返回 HTTP 500，日志出现 "invalid memory address or nil pointer dereference" panic，堆栈指向 analysis_service.go 的 AnalyzeTemperature 与 report_service.go 的 OrderTimeline。期望未发运运输单的时间线也能正常返回（不崩溃），请修复此问题。
+
+5. Diagnosis 题面（user_query 的 diagnosis 变体）
+用户查询一张刚创建、尚未发运的运输单的完整时间线时（GET /api/v1/reports/orders/{id}/timeline），服务端返回 HTTP 500，日志出现 "invalid memory address or nil pointer dereference" panic。先别改代码，帮我定位这个问题的原因：为什么查询未发运运输单的时间线会触发 nil 指针解引用 panic？问题出在哪个文件、哪个函数里？
+
+6. verify_cmds（完整可执行命令）
+go test . -count=1 -run '^TestBugColdNil002_UnshippedOrderTimelineNoPanic$'
+
+验证结果记录（本机实际运行）：
+- 判定：RED（红灯，缺陷仍存在，测试 FAIL）
+- 退出码：1
+- 关键输出：
+  RED（红灯）：缺陷仍存在，未发运运输单时间线触发异常
+  --- FAIL: TestBugColdNil002_UnshippedOrderTimelineNoPanic
+  defect_nil_002_test.go:56: 缺陷 cold-nil-002 未修复: panic=runtime error: invalid memory address or nil pointer dereference err=<nil>
+
+7. success_criteria
+未修复（有缺陷）：
+a) 查询未发运运输单的时间线（GET /api/v1/reports/orders/{id}/timeline）时，服务端返回 HTTP 500，日志出现 "invalid memory address or nil pointer dereference" panic，堆栈指向 internal/service/analysis_service.go.AnalyzeTemperature 与 internal/service/report_service.go.OrderTimeline；
+b) 验证命令单次运行判定为 RED（红灯，缺陷仍存在）：go test . -count=1 -run '^TestBugColdNil002_UnshippedOrderTimelineNoPanic$' 执行失败，退出码为 1。
+
+修复后（无缺陷）：
+1) 回归行为：正常的创建运输单、查询运输单、查询时间线（已发运/已到达）等原有功能均成功返回预期结果；
+2) 缺陷修复验证：验证命令单次运行判定为 GREEN（绿灯，缺陷已修复）：go test . -count=1 -run '^TestBugColdNil002_UnshippedOrderTimelineNoPanic$' 执行通过，查询未发运运输单时间线不再 panic；
+3) 自动化测试：go test -count=20 ./... 连续执行 20 次，全部通过，且 go test ./... 不出现新的失败；
+4) 静态检查：go vet ./... 无警告；
+5) 竞态检测：go test -race ./... 无数据竞争检测。
